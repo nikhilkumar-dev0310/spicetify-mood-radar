@@ -1,0 +1,14 @@
+{
+  "name": "Mood Radar",
+  "description": "Turn it on while a playlist plays. The first song sets the mood, then it learns from what you skip or finish and keeps reordering the playlist to match.",
+  "preview": "preview.png",
+  "main": "moodRadar.js",
+  "readme": "README.md",
+  "authors": [
+    {
+      "name": "Nikhil Kumar",
+      "url": "https://github.com/nikhilkumar-dev0310"
+    }
+  ],
+  "tags": ["mood", "queue", "recommendation", "playlist", "shuffle"]
+}
