@@ -376,7 +376,7 @@
     [/[Ѐ-ӿ]/, "ru"],
   ];
   const WORDS = {
-    hi: "dil mera meri mere tera teri tere tum hum main hai hain nahi nahin pyaar pyar ishq yaara saath zindagi kya kyun jaana jaane raat baat sapne sapna dard aankhen aankhon sanam mohabbat tujhe mujhe kahin kabhi phir bhi zara jaan dilbar duniya chal chalo aaja aaj kal sab sun suno raja rani diwana deewana mohabbatein yaadein khwab bechain tanha",
+    hi: "dil mera meri mere tera teri tere tum hum main hai hain nahi nahin pyaar pyar ishq yaara saath zindagi kya kyun jaana jaane raat baat sapne sapna dard aankhen aankhon sanam mohabbat tujhe mujhe kahin kabhi phir bhi zara jaan dilbar duniya chal chalo aaja aaj kal sab sun suno raja rani diwana deewana mohabbatein yaadein khwab bechain tanha ke ki ka ko se ne ye wo jo hoon hun ho tu tumhe tumse mujhse tujhse kaise kaisa kahaan kaun kuch bas bin bina jab ab abhi sirf raha rahe rahi gaya gayi hua hui karo kar kare dekho dekh mil mile laage lage lagi naina nain jiya judaai tanhaai yaad intezaar bekhayali galliyan gali dhoop hawa paani aag sheher shehar mitti apna apni apne humsafar kesariya ishq baarish baarishein kasoor ranjha raanjhana saiyaan sajna mahi maahi khuda rabba khwaab junoon safar musafir nazar nazrein nasha nashe jaadu chaand chand aasmaan zameen dil-e machayenge saza bhai bandeya tujhko mujhko",
     pa: "jatt jatti kudi kudiye mainu tainu tenu menu naal gallan sohni munda gabru pind putt laggi rabb ni ve vich kithe hun tere_naal velly yaari jaaniye sardar pagg",
     es: "amor corazón corazon quiero vida noche bailar contigo besame bésame mami papi siempre nunca cuando porque tengo eres sola solo baila fuego",
     pt: "saudade coração você voce não meu minha amanhã beijo",
