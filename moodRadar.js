@@ -1081,6 +1081,12 @@
     }
 
     if (!session) return;
+    // Self-test stat: when the next pick came from outside the playlist, did Spotify actually play it?
+    const np = session.nextPick && session.byUri.get(session.nextPick.u);
+    if (np?.origin && gap > 2500) {
+      session.outsideExpected = (session.outsideExpected || 0) + 1;
+      if (now === session.nextPick.u) session.outsidePlayed = (session.outsidePlayed || 0) + 1;
+    }
     // Remember how the new song was chosen and how it scored, so its outcome can be logged against that
     session.current = {
       uri: now,
@@ -1104,6 +1110,68 @@
     }
     scheduleRequeue(400, 0, true);
   });
+
+  // ---------- Self-test (checks everything that only real Spotify can answer) ----------
+  async function selfTest() {
+    const now = nowPlayingUri();
+    const t0 = Date.now();
+    const out = [`Mood Radar self-test · Spotify ${Spicetify.Platform?.version || Spicetify.Platform?.PlatformData?.client_version_triple || "?"} · ${new Date().toISOString()}`];
+    const check = async (name, fn) => {
+      const t = Date.now();
+      try {
+        const msg = await fn();
+        out.push(`✅ ${name}: ${msg} (${Date.now() - t} ms)`);
+      } catch (e) {
+        out.push(`❌ ${name}: ${String(e?.message || e).slice(0, 160)}`);
+      }
+    };
+    const id = idOf(now);
+    await check("Now playing", async () => {
+      if (!now) throw new Error("nothing playing");
+      return `${Spicetify.Player.data?.item?.name || now} · context ${contextPlaylist() || "not a playlist"}`;
+    });
+    await check("Audio features", async () => {
+      const v = await fetchFeature(id);
+      if (!v) throw new Error("no features returned");
+      return `energy ${v[0]}, positivity ${v[1]}, speechiness ${v[5]}`;
+    });
+    await check("Queue control", async () => {
+      const q = Spicetify.Platform.PlayerAPI?._queue;
+      if (!q?._client?.setQueue || !q?._queue) throw new Error("setQueue not available");
+      return `${(q._queue.nextTracks || []).length} songs in next-up`;
+    });
+    await check("Library index", async () => {
+      if (!lib) await buildLibrary();
+      if (!lib) throw new Error("couldn't read playlists");
+      return `${lib.pls.length} playlists, ${lib.trackPl.size} songs`;
+    });
+    await check("Language guess", async () => {
+      const u = usualLangs();
+      const t = { uri: now, name: Spicetify.Player.data?.item?.name, artists: (Spicetify.Player.data?.item?.artists || []).map((a) => ({ name: a.name })) };
+      return `this song: ${LANG_NAMES[langOf(t)] || "unknown"} · usual: ${u.shares.slice(0, 3).map(([l, sh]) => `${LANG_NAMES[l] || l} ${Math.round(sh * 100)}%`).join(", ") || "unknown"} (${u.known}/${u.total} songs detected)`;
+    });
+    const artistUri = Spicetify.Player.data?.item?.artists?.[0]?.uri;
+    await check("Level 2 · artist songs", async () => {
+      if (!artistUri) throw new Error("no artist on this song");
+      artistCache.delete(artistUri);
+      const o = await artistOverview(artistUri);
+      if (!o.top.length) throw new Error("artist page returned no top songs");
+      return `${o.top.length} top songs, ${o.related.length} related artists (e.g. ${o.top[0].name})`;
+    });
+    await check("Level 3 · song radio", async () => {
+      const r = await songRadio(now);
+      if (!r.length) throw new Error("radio returned no songs");
+      return `${r.length} songs (e.g. ${r[0].name} – ${r[0].artists[0]?.name})`;
+    });
+    await check("Outside songs actually play", async () => {
+      if (!session?.outsideExpected) return "not measured yet: use level 2 or 3 for a few songs, then run this again";
+      const ok = session.outsidePlayed || 0;
+      if (ok < session.outsideExpected) throw new Error(`only ${ok} of ${session.outsideExpected} outside songs that were next actually played`);
+      return `${ok} of ${session.outsideExpected} played as planned`;
+    });
+    out.push(`Session: ${session ? `level ${settings.level}, ${session.byUri.size} candidates (${[...session.byUri.values()].filter((t) => t.origin).length} from outside), ${session.heard} judged, mood ${session.mood || "?"}` : "not running"} · log ${log.length} entries · total ${Date.now() - t0} ms`);
+    return out.join("\n");
+  }
 
   // ---------- UI ----------
   const CSS = `
@@ -1135,6 +1203,7 @@
   .mrd-seg button.on { background:#fff; color:#000; }
   .mrd-check { display:flex; align-items:center; gap:8px; margin-top:10px; cursor:pointer; font-weight:600; }
   .mrd-check input { accent-color:var(--spice-button, #1db954); width:15px; height:15px; }
+  .mrd-test { white-space:pre-wrap; background:#0d0d0d; border-radius:8px; padding:8px; font:11px/1.45 ui-monospace, Menlo, monospace; margin:10px 0 0; color:#ddd; }
   .mrd-panel .btns { display:flex; gap:8px; margin-top:14px; }
   .mrd-panel .btns button { flex:1; border:1px solid rgba(255,255,255,.2); background:none; color:#fff; border-radius:999px; padding:7px 10px; cursor:pointer; font-size:12px; font-weight:600; }
   .mrd-panel .btns button:hover { border-color:#fff; }
@@ -1171,6 +1240,7 @@
   }
 
   let panel = null;
+  let lastTest = null;
   function hidePanel() {
     panel?.remove();
     panel = null;
@@ -1226,13 +1296,27 @@
         ? `Learned weights: ${pct(model.aucLearned)} vs default ${pct(model.aucHand)} on your newest data. ${model.use ? "Using learned." : "Keeping default (not clearly better)."}`
         : `Re-learns the weights from your listening after 100 clear finishes/skips (${log.filter(decisive).length} so far).`}</div>
       ${lib ? `<div class="note">Library: ${lib.pls.length} playlists, ${lib.trackPl.size} songs indexed.</div>` : ""}
-      <div class="btns"><button class="copy">Copy log</button><button class="danger reset">Reset learning</button></div>`;
+      <div class="btns"><button class="test">Run self-test</button><button class="copy">Copy log</button><button class="danger reset">Reset learning</button></div>
+      ${lastTest ? `<pre class="mrd-test">${esc(lastTest)}</pre><div class="btns"><button class="copytest">Copy self-test results</button></div>` : ""}`;
     panel.querySelectorAll(".mrd-seg button").forEach((b) => (b.onclick = () => setLevel(+b.dataset.level)));
     panel.querySelector(".xl").onchange = (e) => {
       settings.otherLangs = e.target.checked;
       saveSettings();
       if (session) scheduleRequeue(0);
       renderPanel();
+    };
+    panel.querySelector(".test").onclick = async (e) => {
+      e.target.textContent = "Testing…";
+      e.target.disabled = true;
+      lastTest = await selfTest();
+      console.log("[Mood Radar] self-test\n" + lastTest);
+      renderPanel();
+      panel?.querySelector(".mrd-test")?.scrollIntoView({ block: "nearest" });
+    };
+    const ct = panel.querySelector(".copytest");
+    if (ct) ct.onclick = () => {
+      (Spicetify.Platform.ClipboardAPI?.copy?.(lastTest) ?? navigator.clipboard.writeText(lastTest));
+      Spicetify.showNotification("Self-test results copied");
     };
     panel.querySelector(".copy").onclick = () => {
       const text = JSON.stringify({ log, model, slots }, null, 0);

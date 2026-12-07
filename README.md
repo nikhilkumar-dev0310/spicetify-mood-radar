@@ -76,6 +76,7 @@ Each song gets 10 audio features: energy, positivity, danceability, tempo, acous
 - **Baseline:** about 1 in 20 picks is a random song from the playlist, on purpose. The panel compares how often Radar's picks get skipped vs random ones, which is a fair "Radar vs plain shuffle" test.
 - **Ranking accuracy (AUC):** how often a song you finished was ranked above one you skipped. 50% is a coin flip.
 - **Learned weights:** after 100 clear finishes and skips, Radar fits its own weights with logistic regression on your history. It checks them on your newest 20% of listening and only switches if they rank at least 2 points better than the defaults.
+- **Run self-test** checks every part that depends on your Spotify version (audio features, queue control, artist pages, song radio, whether outside songs really play) and shows ✅/❌ for each, with a button to copy the results.
 - **Copy log** exports everything. **Reset learning** forgets it, but keeps the audio analysis.
 
 All data stays in Spotify on your computer.
