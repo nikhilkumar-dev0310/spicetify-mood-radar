@@ -1,6 +1,6 @@
 // NAME: Mood Radar
 // AUTHOR: Nikhil Kumar
-// DESCRIPTION: Turn it on while a playlist plays. The song you start with sets the mood, then Mood Radar learns from what you skip, finish, replay or like, and keeps reordering the rest of the playlist to match.
+// DESCRIPTION: Turn it on while a playlist plays. The song you start with sets the mood, then Mood Radar learns from what you skip, finish, replay or like, and keeps reordering what's next to match. Choose how far it reaches: your playlist, its artists, or all of Spotify, and optionally explore other languages.
 
 (async function moodRadar() {
   while (!Spicetify?.Player || !Spicetify?.Platform || !Spicetify?.CosmosAsync || !document.body) {
@@ -38,7 +38,7 @@
     }, delay);
   };
 
-  const settings = Object.assign({ on: false }, loadJSON(KEYS.settings, {}));
+  const settings = Object.assign({ on: false, level: 1, otherLangs: false }, loadJSON(KEYS.settings, {}));
   const saveSettings = () => localStorage.setItem(KEYS.settings, JSON.stringify(settings));
   const featCache = loadJSON(KEYS.feat, {});
   const taste = loadJSON(KEYS.taste, {});
@@ -68,7 +68,7 @@
 
   function normaliseTrack(t) {
     if (!t?.uri || !t.uri.startsWith("spotify:track:") || t.isPlayable === false) return null;
-    return { uri: t.uri, name: t.name, artists: (t.artists || []).map((a) => ({ name: a.name })) };
+    return { uri: t.uri, name: t.name, artists: (t.artists || []).map((a) => ({ name: a.name, uri: a.uri })) };
   }
 
   async function loadTracks(uri) {
@@ -256,6 +256,7 @@
         await sleep(30);
       }
       lib = { pls, trackPl, artistPl, trackInfo, liked, likedIdx: pls.length - 1, builtAt: Date.now(), plCentres: null };
+      resetLangCaches();
       console.log(`[Mood Radar] library indexed: ${pls.length} playlists, ${trackPl.size} songs, ${artistPl.size} artists`);
       wantFeatures([...trackPl.keys()].slice(0, 4000), "low"); // learn the sound of your whole library over time
       if (session) {
@@ -359,6 +360,219 @@
     const s = slots[slotOf()];
     return s && s.n >= 10 && s.c.length === D ? s.c : null;
   };
+
+  // ---------- Languages ----------
+  // Spotify doesn't say what language a song is in, so it's worked out from the title's script (Devanagari,
+  // Gurmukhi, Hangul…) or common words, and for short or unclear titles from what the artist usually sings in.
+  const LANG_NAMES = {
+    en: "English", hi: "Hindi/Urdu", pa: "Punjabi", bn: "Bengali", gu: "Gujarati", ta: "Tamil", te: "Telugu", kn: "Kannada",
+    ml: "Malayalam", ar: "Arabic/Urdu script", ko: "Korean", ja: "Japanese", zh: "Chinese", ru: "Russian", es: "Spanish",
+    pt: "Portuguese", fr: "French", de: "German", it: "Italian", tr: "Turkish",
+  };
+  const SCRIPTS = [
+    [/[਀-੿]/, "pa"], [/[ऀ-ॿ]/, "hi"], [/[ঀ-৿]/, "bn"], [/[઀-૿]/, "gu"],
+    [/[஀-௿]/, "ta"], [/[ఀ-౿]/, "te"], [/[ಀ-೿]/, "kn"], [/[ഀ-ൿ]/, "ml"],
+    [/[؀-ۿ]/, "ar"], [/[가-힯ᄀ-ᇿ]/, "ko"], [/[぀-ヿ]/, "ja"], [/[一-鿿]/, "zh"],
+    [/[Ѐ-ӿ]/, "ru"],
+  ];
+  const WORDS = {
+    hi: "dil mera meri mere tera teri tere tum hum main hai hain nahi nahin pyaar pyar ishq yaara saath zindagi kya kyun jaana jaane raat baat sapne sapna dard aankhen aankhon sanam mohabbat tujhe mujhe kahin kabhi phir bhi zara jaan dilbar duniya chal chalo aaja aaj kal sab sun suno raja rani diwana deewana mohabbatein yaadein khwab bechain tanha",
+    pa: "jatt jatti kudi kudiye mainu tainu tenu menu naal gallan sohni munda gabru pind putt laggi rabb ni ve vich kithe hun tere_naal velly yaari jaaniye sardar pagg",
+    es: "amor corazón corazon quiero vida noche bailar contigo besame bésame mami papi siempre nunca cuando porque tengo eres sola solo baila fuego",
+    pt: "saudade coração você voce não meu minha amanhã beijo",
+    fr: "je moi toi amour nuit avec mon pas c'est tout jamais toujours",
+    de: "ich liebe nicht und der die das mein dich mich",
+    it: "amore cuore sempre notte ancora vita mia",
+    tr: "aşk sevda gece benim seni",
+    en: "the you me my love baby your night heart don't i'm it's we know feel want with all never dance time life world girl boy like one",
+  };
+  const WORD_LANG = new Map();
+  for (const [lang, list] of Object.entries(WORDS)) for (const w of list.split(" ")) WORD_LANG.set(w.replace("_", " "), lang);
+
+  function detectLang(title) {
+    if (!title) return null;
+    const clean = title.replace(/\((feat|ft|with|from)[^)]*\)|\[[^\]]*\]| - .*$/gi, " ");
+    for (const [re, lang] of SCRIPTS) if (re.test(clean)) return lang;
+    const hits = {};
+    for (const w of clean.toLowerCase().match(/[a-zà-ÿşğ']+/g) || []) {
+      const lang = WORD_LANG.get(w);
+      if (lang) hits[lang] = (hits[lang] || 0) + (lang === "en" ? 0.8 : 1);
+    }
+    const best = Object.entries(hits).sort((a, b) => b[1] - a[1]);
+    if (!best.length || (best[1] && best[1][1] === best[0][1])) return null;
+    return best[0][0];
+  }
+
+  let artistLangs = null; // artist -> {lang: count}, from every title we've seen by them
+  function artistLangOf(name) {
+    if (!name) return null;
+    if (!artistLangs) {
+      artistLangs = new Map();
+      const all = [...(lib?.trackInfo?.values() || []), ...(session ? session.byUri.values() : [])];
+      for (const t of all) {
+        const l = detectLang(t.name);
+        const a = t.artists[0]?.name?.toLowerCase();
+        if (!l || !a) continue;
+        if (!artistLangs.has(a)) artistLangs.set(a, {});
+        const m = artistLangs.get(a);
+        m[l] = (m[l] || 0) + 1;
+      }
+    }
+    const m = artistLangs.get(name.toLowerCase());
+    if (!m) return null;
+    const [best, n] = Object.entries(m).sort((a, b) => b[1] - a[1])[0];
+    const total = Object.values(m).reduce((x, y) => x + y, 0);
+    return n >= 2 && n / total >= 0.6 ? best : null;
+  }
+  const langCache = new Map();
+  function langOf(t) {
+    if (!t) return null;
+    if (!langCache.has(t.uri)) langCache.set(t.uri, detectLang(t.name) || artistLangOf(t.artists[0]?.name));
+    return langCache.get(t.uri);
+  }
+  const resetLangCaches = () => {
+    artistLangs = null;
+    langCache.clear();
+    usualCache = null;
+  };
+
+  // Your usual languages: anything that's at least 15% of the songs in your library (or this playlist if not indexed yet)
+  let usualCache = null;
+  function usualLangs() {
+    if (usualCache && Date.now() - usualCache.at < 60000) return usualCache;
+    const tracks = lib ? [...lib.trackInfo.values()] : session ? [...session.byUri.values()].filter((t) => !t.origin) : [];
+    const counts = {};
+    let known = 0;
+    for (const t of tracks) {
+      const l = langOf(t);
+      if (l) (counts[l] = (counts[l] || 0) + 1), known++;
+    }
+    const shares = Object.entries(counts).map(([l, n]) => [l, n / (known || 1)]).sort((a, b) => b[1] - a[1]);
+    const usual = new Set(shares.filter(([, sh]) => sh >= 0.15).map(([l]) => l));
+    if (!usual.size && shares.length) usual.add(shares[0][0]);
+    usualCache = { usual, shares, known, total: tracks.length, at: Date.now() };
+    return usualCache;
+  }
+
+  // ---------- Levels: how far Mood Radar reaches ----------
+  // 1 = only this playlist · 2 = + other songs by the playlist's artists · 3 = + Spotify's song radio and related artists
+  const LEVELS = { 1: "This playlist", 2: "+ its artists", 3: "+ all of Spotify" };
+  const ORIGIN_BONUS = { playlist: 0.04, artist: 0, discover: -0.02 }; // a slight lean towards songs you chose yourself
+
+  const artistCache = new Map();
+  async function artistOverview(uri) {
+    if (artistCache.has(uri)) return artistCache.get(uri);
+    const def = Spicetify.GraphQL?.Definitions?.queryArtistOverview;
+    if (!def || !Spicetify.GraphQL?.Request) throw new Error("artist lookup not available in this Spotify version");
+    const res = await Spicetify.GraphQL.Request(def, { uri, locale: Spicetify.Locale?.getLocale?.() || "en", includePrerelease: false });
+    if (res?.errors?.length) throw new Error(res.errors[0].message);
+    const a = res?.data?.artistUnion;
+    const top = (a?.discography?.topTracks?.items || [])
+      .map((x) => x.track)
+      .filter((t) => t?.uri && t.playability?.playable !== false)
+      .map((t) => ({ uri: t.uri, name: t.name, artists: (t.artists?.items || []).map((x) => ({ name: x.profile?.name, uri: x.uri })) }));
+    const related = (a?.relatedContent?.relatedArtists?.items || []).map((x) => x.uri).filter(Boolean);
+    const out = { top, related };
+    artistCache.set(uri, out);
+    return out;
+  }
+
+  // Spotify's own "Go to song radio" for a track: a playlist of songs like it
+  async function songRadio(trackUri) {
+    const r = await Spicetify.CosmosAsync.get(`https://spclient.wg.spotify.com/inspiredby-mix/v2/seed_to_playlist/${trackUri}?response-format=json`);
+    const pl = r?.mediaItems?.[0]?.uri;
+    return pl ? loadTracks(pl) : [];
+  }
+
+  function addCandidates(s, tracks, origin) {
+    let n = 0;
+    for (const t of tracks) {
+      if (!t?.uri || s.byUri.has(t.uri)) continue;
+      s.byUri.set(t.uri, { ...t, origin });
+      n++;
+    }
+    if (n) {
+      wantFeatures(tracks.map((t) => t.uri));
+      artistLangs = null;
+    }
+    return n;
+  }
+
+  async function expandCandidates() {
+    const s = session;
+    if (!s || settings.level < 2) return;
+    const token = (s.expandToken = Math.random());
+    const alive = () => session === s && s.expandToken === token;
+    s.expanding = true;
+    renderPill();
+    const counts = new Map();
+    for (const t of s.playlistTracks) for (const a of t.artists.slice(0, 1)) if (a.uri) counts.set(a.uri, (counts.get(a.uri) || 0) + 1);
+    const artists = [...counts].sort((a, b) => b[1] - a[1]).slice(0, 12).map((x) => x[0]);
+    let added = 0, related = [], failed = 0;
+    for (const uri of artists) {
+      if (!alive()) return;
+      try {
+        const o = await artistOverview(uri);
+        added += addCandidates(s, o.top.slice(0, 10), "artist");
+        related.push(...o.related.slice(0, 3));
+      } catch (e) {
+        if (++failed === 1) console.warn("[Mood Radar] artist lookup failed", e);
+      }
+      await sleep(150);
+    }
+    if (settings.level >= 3 && alive()) {
+      related = [...new Set(related)].filter((u) => !counts.has(u)).slice(0, 18);
+      for (const uri of related) {
+        if (!alive()) return;
+        try {
+          added += addCandidates(s, (await artistOverview(uri)).top.slice(0, 5), "discover");
+        } catch (_) {}
+        await sleep(150);
+      }
+      try {
+        added += addCandidates(s, (await songRadio(s.seedUri)).slice(0, 50), "discover");
+      } catch (e) {
+        console.warn("[Mood Radar] song radio failed", e);
+      }
+    }
+    if (!alive()) return;
+    s.expanding = false;
+    console.log(`[Mood Radar] level ${settings.level}: added ${added} songs from outside the playlist`);
+    if (!added && failed) Spicetify.showNotification("Mood Radar couldn't reach artist pages in this Spotify version, so it's staying inside the playlist.");
+    renderPill();
+    scheduleRequeue(0, 3000);
+  }
+
+  // Level 3: every few songs you finish, pull in that song's radio too, so new finds follow your mood
+  async function radioFrom(uri) {
+    const s = session;
+    if (!s || settings.level < 3 || s.radioSeeds.has(uri) || s.radioSeeds.size >= 6) return;
+    s.radioSeeds.add(uri);
+    try {
+      const n = addCandidates(s, (await songRadio(uri)).slice(0, 30), "discover");
+      if (n && session === s) scheduleRequeue(0, 5000);
+    } catch (_) {}
+  }
+
+  function setLevel(level) {
+    if (level === settings.level) return;
+    const wider = level > settings.level;
+    settings.level = level;
+    saveSettings();
+    if (!session) return;
+    if (!wider) {
+      // narrowing: drop the songs that came from outside this level (the current song stays)
+      const now = nowPlayingUri();
+      for (const [u, t] of session.byUri) {
+        if (u === now) continue;
+        if ((level < 2 && t.origin) || (level < 3 && t.origin === "discover")) session.byUri.delete(u);
+      }
+      session.expandToken = null;
+      session.expanding = false;
+      scheduleRequeue(0);
+    } else expandCandidates();
+    renderPill();
+  }
 
   // ---------- Live session ----------
   let session = null;
@@ -481,6 +695,7 @@
     };
 
     const w = weights();
+    const usual = settings.otherLangs ? usualLangs().usual : null;
     return {
       prof,
       bestSeed,
@@ -497,7 +712,12 @@
           fresh: v && skippedZ.length ? 1 - Math.max(0, ...skippedZ.map((k) => cosine(v, k))) : 1,
         };
         const raw = PARTS.reduce((s, k) => s + w[k] * p[k], 0);
-        return { u, p, raw, s: raw + Math.random() * 0.03, zv: v, rv: vecOf(u), artist };
+        const origin = t.origin || "playlist";
+        const lang = langOf(t);
+        // Explore other languages: lift songs outside your usual languages, still ranked by mood
+        const langBonus = settings.otherLangs && lang ? (usual.has(lang) ? -0.05 : 0.14) : 0;
+        const s = raw + Math.random() * 0.03 + (ORIGIN_BONUS[origin] || 0) + langBonus;
+        return { u, p, raw, s, zv: v, rv: vecOf(u), artist, origin, lang };
       }),
     };
   }
@@ -560,7 +780,12 @@
     // Explainable "Up next" (match % only with enough real data, like CineMatch)
     const strong = prof && session.liked.filter((e) => e.w >= 1).length >= 2;
     session.upNext = ranked.slice(0, 3).map((c, i) => {
-      const name = session.byUri.get(c.u)?.name || "?";
+      const t = session.byUri.get(c.u);
+      const tags = [
+        c.origin === "artist" ? `more from ${t?.artists[0]?.name}` : c.origin === "discover" ? "new find" : null,
+        settings.otherLangs && c.lang ? LANG_NAMES[c.lang] : null,
+      ].filter(Boolean);
+      const name = (t?.name || "?") + (tags.length ? ` (${tags.join(", ")})` : "");
       if (i === 0 && session.nextPick.src === "random") return `${name} · random pick (keeps the stats honest)`;
       if (i === 0 && session.nextPick.src === "probe") return `${name} · trying a different sound`;
       if (!strong) return name;
@@ -627,6 +852,7 @@
     log.push({
       t: Date.now(), id: idOf(uri), src: meta.src || "radar", sig: r3(sig), slot: slotOf(),
       raw: pick ? r3(pick.raw) : null, p: pick ? PARTS.map((k) => r3(pick.p[k])) : null, why: meta.why || null,
+      o: t.origin || "playlist", lv: settings.level, lang: langOf(t), xl: settings.otherLangs ? 1 : 0,
     });
     if (log.length > 4000) log = log.slice(-4000);
     saveJSON(KEYS.log, log);
@@ -641,6 +867,7 @@
       if (session.skipped.length > 15) session.skipped.shift();
       if (sig >= 1) slotUpdate(v);
     }
+    if (sig >= 1 && session.liked.filter((e) => e.w >= 1).length % 3 === 0) radioFrom(uri);
     recordTaste(t, sig);
     memAdd(idOf(uri), sig);
     if (sig <= -0.6) {
@@ -761,6 +988,7 @@
         playlistUri, seedUri,
         curIdx: lib ? lib.pls.findIndex((p) => p.uri === playlistUri) : -1,
         byUri: new Map(tracks.map((t) => [t.uri, t])),
+        playlistTracks: tracks, radioSeeds: new Set(), expanding: false, expandToken: null,
         played: new Set([seedUri]), judged: new Set(), userQueued: new Set(),
         centroid: null, mood: null, heard: 0, liked: [], skipped: [], artistSkips: new Map(),
         featCount: 0, statsAt: -1, skipStreak: 0, shifted: false, probe: 0, probes: [], nextPick: null,
@@ -771,9 +999,12 @@
       wantFeatures([seedUri], "first");
       wantFeatures(tracks.map((t) => t.uri));
       if (!lib || Date.now() - lib.builtAt > 6 * 3600000) buildLibrary();
+      resetLangCaches();
       renderPill();
       await requeue();
-      if (!quiet) Spicetify.showNotification(`Mood Radar is on for ${tracks.length} songs. Skip what doesn't fit, it learns as you go.`);
+      expandCandidates();
+      const reach = settings.level === 1 ? `${tracks.length} songs` : settings.level === 2 ? `${tracks.length} songs plus more from their artists` : `${tracks.length} songs plus new finds from all of Spotify`;
+      if (!quiet) Spicetify.showNotification(`Mood Radar is on for ${reach}. Skip what doesn't fit, it learns as you go.`);
     } catch (e) {
       console.error("[Mood Radar] couldn't start", e);
       Spicetify.showNotification("Mood Radar couldn't read this playlist.", true);
@@ -899,6 +1130,11 @@
   .mrd-panel .bar.grey i { background:#777; }
   .mrd-panel .note { color:#8a8a8a; font-size:11px; margin-top:4px; }
   .mrd-panel ol { margin:4px 0 0; padding-left:18px; }
+  .mrd-seg { display:flex; gap:4px; margin-top:6px; background:#242424; padding:3px; border-radius:999px; }
+  .mrd-seg button { flex:1; border:none; background:none; color:#b3b3b3; padding:6px 4px; border-radius:999px; cursor:pointer; font:600 11px system-ui, sans-serif; }
+  .mrd-seg button.on { background:#fff; color:#000; }
+  .mrd-check { display:flex; align-items:center; gap:8px; margin-top:10px; cursor:pointer; font-weight:600; }
+  .mrd-check input { accent-color:var(--spice-button, #1db954); width:15px; height:15px; }
   .mrd-panel .btns { display:flex; gap:8px; margin-top:14px; }
   .mrd-panel .btns button { flex:1; border:1px solid rgba(255,255,255,.2); background:none; color:#fff; border-radius:999px; padding:7px 10px; cursor:pointer; font-size:12px; font-weight:600; }
   .mrd-panel .btns button:hover { border-color:#fff; }
@@ -930,6 +1166,7 @@
     if (!session) text.textContent = starting ? "Reading playlist…" : "Radar: waiting for a playlist";
     else if (session.shifted) text.textContent = "Mood: finding it…";
     else text.textContent = session.mood ? `Mood: ${session.mood}` : featBroken ? "Learning from your skips" : "Reading your mood…";
+    if (session && (settings.level > 1 || settings.otherLangs)) text.textContent += ` · L${settings.level}${settings.otherLangs ? " 🌐" : ""}`;
     if (panel) renderPanel();
   }
 
@@ -959,6 +1196,15 @@
     panel.innerHTML = `
       <h3>${esc(session?.mood ? "Mood: " + session.mood : "Mood Radar")}</h3>
       <div class="sub">${session ? `${session.heard} songs judged this session` : "Play something from a playlist"}${like ? ` · feels like your “${esc(like)}” playlist` : ""}</div>
+      <div class="sec">Songs from</div>
+      <div class="mrd-seg">${[1, 2, 3].map((l) => `<button data-level="${l}" class="${settings.level === l ? "on" : ""}">${l}. ${LEVELS[l]}</button>`).join("")}</div>
+      <div class="note">${{ 1: "Only songs in the playlist you're playing.", 2: "Also other popular songs by the artists in this playlist.", 3: "Also Spotify's song radio and related artists, for songs you may never have heard." }[settings.level]}${session?.expanding ? " Finding songs…" : ""}</div>
+      <label class="mrd-check"><input type="checkbox" class="xl" ${settings.otherLangs ? "checked" : ""}> Explore other languages</label>
+      ${settings.otherLangs ? (() => {
+        const u = usualLangs();
+        const list = u.shares.slice(0, 3).map(([l, sh]) => `${LANG_NAMES[l] || l} ${pct(sh)}`).join(", ");
+        return `<div class="note">${list ? `You mostly listen in ${esc(list)}. ` : ""}Songs in other languages get pushed up, still matched to your mood.${settings.level === 1 ? " Works best with level 2 or 3, since one playlist rarely has many." : ""}</div>`;
+      })() : ""}
       ${c ? `<div class="sec">Current sound</div>
         ${[["Energy", c[0]], ["Positivity", c[1]], ["Danceability", c[2]], ["Rap / speech", c[5]]].map(([n, x]) => `<div class="row"><span>${n}</span><b>${pct(x)}</b></div><div class="bar"><i style="width:${pct(x)}"></i></div>`).join("")}` : ""}
       ${usual ? `<div class="note">Usually ${esc(moodName(usual))} in the ${slotOf()}, so that's the starting point at this time.</div>` : ""}
@@ -972,7 +1218,7 @@
         ? m.radar.skip < m.random.skip
           ? `Radar picks get skipped ${Math.round((m.random.skip - m.radar.skip) * 100)} points less than plain shuffle.`
           : "Radar isn't beating plain shuffle yet. It needs more listening, or this playlist is very uniform."
-        : "About 1 in 10 picks is random on purpose, to compare against plain shuffle. Needs ~15 random picks for a fair comparison."}</div>
+        : "About 1 in 20 picks is random on purpose, to compare against plain shuffle. Needs ~15 random picks for a fair comparison."}</div>
       <div class="row" style="margin-top:6px"><span title="How often a song you finished was ranked above one you skipped. 50% = coin flip.">Ranking accuracy (AUC)</span><b>${m.auc == null ? "needs more data" : pct(m.auc)}</b></div>
       <div class="sec">Weights ${model?.use ? "(learned from you)" : "(default)"}</div>
       ${PARTS.map((k) => `<div class="row"><span>${{ sound: "Sound match", provenance: "Near your seeds", library: "Shares your playlists", artist: "Artist you finish", song: "Song you finish", fresh: "Unlike your skips" }[k]}</span><b>${pct(w[k])}</b></div>`).join("")}
@@ -981,6 +1227,13 @@
         : `Re-learns the weights from your listening after 100 clear finishes/skips (${log.filter(decisive).length} so far).`}</div>
       ${lib ? `<div class="note">Library: ${lib.pls.length} playlists, ${lib.trackPl.size} songs indexed.</div>` : ""}
       <div class="btns"><button class="copy">Copy log</button><button class="danger reset">Reset learning</button></div>`;
+    panel.querySelectorAll(".mrd-seg button").forEach((b) => (b.onclick = () => setLevel(+b.dataset.level)));
+    panel.querySelector(".xl").onchange = (e) => {
+      settings.otherLangs = e.target.checked;
+      saveSettings();
+      if (session) scheduleRequeue(0);
+      renderPanel();
+    };
     panel.querySelector(".copy").onclick = () => {
       const text = JSON.stringify({ log, model, slots }, null, 0);
       (Spicetify.Platform.ClipboardAPI?.copy?.(text) ?? navigator.clipboard.writeText(text));

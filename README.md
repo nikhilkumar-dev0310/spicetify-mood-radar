@@ -7,10 +7,29 @@ A Spicetify extension that reads your mood while you listen and keeps reordering
 ## How to use
 
 1. Start any song from a playlist or Liked Songs. That song sets the starting mood.
+   Pick a level (playlist only, its artists, or all of Spotify) in the panel if you want more than the playlist.
 2. Click the **Mood Radar** pill in the bottom-right corner (or press **Cmd+Shift+Y** / **Ctrl+Shift+Y**, or use the profile menu).
 3. Listen normally. Finish what you like, skip what doesn't fit, ♥ what you love. The queue updates after every song.
 
 Click the pill to open the details panel: the current mood, what's up next and why, how accurate Radar has been, and the weights it's using. Click ✕ to turn Mood Radar off. It stays on between restarts and follows you if you switch playlists.
+
+## Levels: how far it reaches
+
+Open the panel (click the pill) and pick where songs can come from:
+
+| Level | Songs from |
+|---|---|
+| **1. This playlist** | Only the playlist you're playing (default) |
+| **2. + its artists** | Also other popular songs by the main artists in that playlist |
+| **3. + all of Spotify** | Also Spotify's song radio and related artists, for songs you may never have heard. Every few songs you finish, it pulls in that song's radio too, so new finds follow your mood |
+
+Everything is still ranked by your mood. Songs from your own playlist get a slight edge, so outside songs have to fit a little better to come first. The panel's *Up next* marks them as *more from …* or *new find*. Going back to a lower level removes the outside songs from the queue.
+
+## Explore other languages
+
+Tick **Explore other languages** in the panel to hear songs in languages you don't usually listen to, still matched to your mood. Mood Radar works out your usual languages from your library and shows them (for example *Hindi/Urdu 62%, Punjabi 21%*). Anything under 15% of your library counts as "other" and gets pushed up.
+
+Spotify doesn't say what language a song is in, so Mood Radar guesses from the title: its script (Devanagari, Gurmukhi, Tamil, Hangul…) or common words (Hindi, Punjabi, Spanish, English and others). For short or unclear titles it goes by what that artist usually sings in. It works best with level 2 or 3, since one playlist rarely has many songs in other languages.
 
 ## How it works
 
