@@ -384,7 +384,7 @@
     de: "ich liebe nicht und der die das mein dich mich",
     it: "amore cuore sempre notte ancora vita mia",
     tr: "aşk sevda gece benim seni",
-    en: "the you me my love baby your night heart don't i'm it's we know feel want with all never dance time life world girl boy like one",
+    en: "the you me my love baby your night heart don't i'm it's you're can't won't we know feel want with all never dance time life world girl boy like one in on of to for is be up out down so what when how go get back way day light dark fire devil angel disguise dream dreams eyes away home girls boys lonely blue gold rain sky sun moon star stars summer forever alone better without everything nothing someone tonight again over under through into from this that these those just still only right wrong lost found free wild young old new last first little big good bad sweet crazy",
   };
   const WORD_LANG = new Map();
   for (const [lang, list] of Object.entries(WORDS)) for (const w of list.split(" ")) WORD_LANG.set(w.replace("_", " "), lang);
