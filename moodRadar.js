@@ -202,12 +202,57 @@
     return total ? out.map((x) => x / total) : null;
   }
 
-  function moodName(c) {
-    if (!c) return null;
-    const [e, v] = c;
-    if (e >= 0.7) return v >= 0.5 ? "Hype" : "Intense";
-    if (e >= 0.45) return v >= 0.5 ? "Feel-good" : "Moody";
-    return v >= 0.5 ? "Chill" : "Mellow";
+  // 16 moods, each a typical sound. Only the features that define a mood are listed; the rest don't matter for it.
+  // f: e energy, v positivity, d danceability, t tempo, a acousticness, s speechiness (rap), i instrumental, l loudness.
+  // angle: where the mood sits on the radar wheel (0° = right/positive, 90° = top/energetic), hue: its colour.
+  const MOODS = [
+    { name: "Feel-good", angle: 10, hue: 145, f: { e: 0.62, v: 0.78, d: 0.65, a: 0.2 } },
+    { name: "Groovy", angle: 32, hue: 100, f: { e: 0.62, v: 0.6, d: 0.86, t: 0.4 } },
+    { name: "Party", angle: 55, hue: 62, f: { e: 0.8, v: 0.72, d: 0.85, s: 0.1 } },
+    { name: "Hype", angle: 78, hue: 42, f: { e: 0.88, v: 0.68, d: 0.72, l: 0.85 } },
+    { name: "Swagger", angle: 100, hue: 26, f: { e: 0.7, v: 0.5, d: 0.8, s: 0.3 } },
+    { name: "Rage", angle: 122, hue: 4, f: { e: 0.93, v: 0.25, l: 0.92, t: 0.6 } },
+    { name: "Intense", angle: 145, hue: 350, f: { e: 0.8, v: 0.32, d: 0.55, s: 0.12 } },
+    { name: "Gritty", angle: 168, hue: 330, f: { e: 0.68, v: 0.36, s: 0.4, d: 0.65 } },
+    { name: "Moody", angle: 190, hue: 295, f: { e: 0.55, v: 0.3, d: 0.55, a: 0.25 } },
+    { name: "Late night", angle: 212, hue: 268, f: { e: 0.48, v: 0.38, d: 0.7, a: 0.15 } },
+    { name: "Heartbreak", angle: 235, hue: 245, f: { e: 0.45, v: 0.2, s: 0.05, a: 0.35 } },
+    { name: "Melancholic", angle: 258, hue: 222, f: { e: 0.3, v: 0.2, a: 0.62, s: 0.05 } },
+    { name: "Focus", angle: 280, hue: 205, f: { e: 0.42, i: 0.75, s: 0.03 } },
+    { name: "Dreamy", angle: 302, hue: 188, f: { e: 0.35, v: 0.45, a: 0.55, i: 0.35 } },
+    { name: "Romantic", angle: 325, hue: 172, f: { e: 0.42, v: 0.55, a: 0.5, s: 0.05, d: 0.55 } },
+    { name: "Chill", angle: 348, hue: 158, f: { e: 0.38, v: 0.65, a: 0.45 } },
+  ];
+  const MOOD_BY_NAME = new Map(MOODS.map((m) => [m.name, m]));
+  const MOOD_DIMS = { e: [0, 1.4], v: [1, 1.2], d: [2, 0.8], t: [3, 0.4], a: [4, 0.7], s: [5, 1.0], i: [6, 1.0], l: [7, 0.5] };
+  function moodDist(c, m) {
+    let sum = 0, wsum = 0;
+    for (const [k, target] of Object.entries(m.f)) {
+      const [idx, w] = MOOD_DIMS[k];
+      if (c[idx] == null) continue;
+      sum += w * (c[idx] - target) ** 2;
+      wsum += w;
+    }
+    return wsum ? Math.sqrt(sum / wsum) : Infinity;
+  }
+  function rankMoods(c) {
+    if (!c) return [];
+    return MOODS.map((m) => ({ m, d: moodDist(c, m) })).sort((a, b) => a.d - b.d);
+  }
+  // prev: the mood shown now. A new mood has to be clearly closer before it takes over, so the label doesn't flicker.
+  function moodName(c, prev) {
+    const r = rankMoods(c);
+    if (!r.length) return null;
+    if (prev && r[0].m.name !== prev) {
+      const cur = r.find((x) => x.m.name === prev);
+      if (cur && cur.d - r[0].d < 0.025) return prev;
+    }
+    return r[0].m.name;
+  }
+  function leaningOf(c, mood) {
+    const r = rankMoods(c).filter((x) => x.m.name !== mood);
+    const top = rankMoods(c)[0];
+    return r.length && top && r[0].d - top.d < 0.05 ? r[0].m.name : null;
   }
 
   // ---------- Your library: playlists as taste groups ----------
@@ -908,7 +953,7 @@
   }
 
   function updateMood(announce) {
-    const name = moodName(session.centroid);
+    const name = moodName(session.centroid, session.mood);
     if (announce && name && session.mood && name !== session.mood) Spicetify.showNotification(`Mood Radar: ${session.mood} → ${name}`);
     session.mood = name || session.mood;
     renderPill();
@@ -1186,18 +1231,13 @@
   }
 
   // ---------- UI ----------
-  // The radar: positivity left→right, energy bottom→top, split into the six mood zones moodName() uses.
-  const MOOD_COLORS = {
-    Hype: "#F2B33D", Intense: "#EF5A68", "Feel-good": "#3DD68C",
-    Moody: "#9A88F7", Chill: "#3CC8D8", Mellow: "#93A7CB",
-  };
+  // The radar is a mood wheel: each mood sits at its own angle and colour around the edge, and your current
+  // sound is placed inside it by positivity (left→right) and energy (bottom→top).
   const IDLE_COLOR = "#8A8A8A";
-  const accentOf = (mood) => MOOD_COLORS[mood] || IDLE_COLOR;
-  const ZONES = [
-    { name: "Intense", x0: 0, x1: 0.5, y0: 0.7, y1: 1 }, { name: "Hype", x0: 0.5, x1: 1, y0: 0.7, y1: 1 },
-    { name: "Moody", x0: 0, x1: 0.5, y0: 0.45, y1: 0.7 }, { name: "Feel-good", x0: 0.5, x1: 1, y0: 0.45, y1: 0.7 },
-    { name: "Mellow", x0: 0, x1: 0.5, y0: 0, y1: 0.45 }, { name: "Chill", x0: 0.5, x1: 1, y0: 0, y1: 0.45 },
-  ];
+  const accentOf = (mood) => {
+    const m = MOOD_BY_NAME.get(mood);
+    return m ? `hsl(${m.hue} 72% 62%)` : IDLE_COLOR;
+  };
 
   const CSS = `
   .mrd-pill, .mrd-panel { --mrd-accent:${IDLE_COLOR}; font-family:var(--encore-body-font-stack, var(--font-family, "SpotifyMixUI", "CircularSp", system-ui, sans-serif)); -webkit-font-smoothing:antialiased; }
@@ -1219,7 +1259,7 @@
     box-shadow:0 24px 64px rgba(0,0,0,.65), inset 0 0 0 1px rgba(255,255,255,.06); scrollbar-width:thin; }
   .mrd-hero { padding:18px 18px 16px; background:radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--mrd-accent) 22%, #181818) 0%, #181818 70%); }
   .mrd-scope { display:block; width:100%; height:auto; }
-  .mrd-scope .zone-label { font-size:9.5px; font-weight:700; fill:rgba(255,255,255,.28); }
+  .mrd-scope .zone-label { font-size:9.5px; font-weight:700; fill:rgba(255,255,255,.4); }
   .mrd-scope .zone-label.here { fill:var(--mrd-accent); }
   .mrd-scope .axis { font-size:9px; fill:rgba(255,255,255,.35); }
   .mrd-scope .me { transition:transform .7s cubic-bezier(.2,.8,.2,1); }
@@ -1273,53 +1313,78 @@
   st.textContent = CSS;
   document.head.appendChild(st);
 
-  // Small radar for the pill: the current mood as a dot inside a ring
+  // Place a sound (energy, positivity) inside a wheel of radius r around (cx, cy)
+  function wheelXY(c, cx, cy, r) {
+    let dx = (clamp01(c[1]) - 0.5) * 2, dy = (clamp01(c[0]) - 0.5) * 2;
+    const len = Math.hypot(dx, dy);
+    if (len > 0.92) (dx *= 0.92 / len), (dy *= 0.92 / len);
+    return [cx + dx * r, cy - dy * r];
+  }
+
+  // Small wheel for the pill
   function glyphSVG(c, accent) {
-    const x = c ? 4 + clamp01(c[1]) * 14 : 11, y = c ? 18 - clamp01(c[0]) * 14 : 11;
+    const [x, y] = c ? wheelXY(c, 11, 11, 9) : [11, 11];
     return `<svg class="mrd-glyph" viewBox="0 0 22 22" aria-hidden="true">
       <circle cx="11" cy="11" r="10" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1.2"/>
       <circle cx="11" cy="11" r="5.5" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="1"/>
-      <line x1="11" y1="2" x2="11" y2="20" stroke="rgba(255,255,255,.12)"/><line x1="2" y1="11" x2="20" y2="11" stroke="rgba(255,255,255,.12)"/>
       <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="${accent}"/></svg>`;
   }
 
-  // Big radar for the panel
+  // Big mood wheel for the panel
   function scopeSVG() {
-    const W = 324, H = 236, P = 14;
-    const X = (v) => P + clamp01(v) * (W - 2 * P);
-    const Y = (e) => P + (1 - clamp01(e)) * (H - 2 * P);
+    const W = 360, H = 300, cx = W / 2, cy = H / 2, R = 96;
     const c = session?.centroid;
     const mood = session?.mood;
     const accent = accentOf(mood);
-    const zones = ZONES.map((z) => {
-      const here = z.name === mood;
-      const lx = z.x0 < 0.5 ? X(z.x0) + 8 : X(z.x1) - 8;
-      const ly = Y(z.y1) + 15;
-      return `<rect x="${X(z.x0)}" y="${Y(z.y1)}" width="${X(z.x1) - X(z.x0)}" height="${Y(z.y0) - Y(z.y1)}" fill="${here ? accent : "transparent"}" fill-opacity="${here ? 0.08 : 0}"/>
-        <text class="zone-label${here ? " here" : ""}" x="${lx}" y="${ly}" text-anchor="${z.x0 < 0.5 ? "start" : "end"}">${z.name}</text>`;
+    const rad = (deg) => (deg * Math.PI) / 180;
+    const pt = (deg, r) => [cx + Math.cos(rad(deg)) * r, cy - Math.sin(rad(deg)) * r];
+    // coloured rim: one short arc per mood
+    const rim = MOODS.map((m) => {
+      const here = m.name === mood;
+      const [x1, y1] = pt(m.angle - 9, R + 6), [x2, y2] = pt(m.angle + 9, R + 6);
+      return `<path d="M${x1.toFixed(1)},${y1.toFixed(1)} A${R + 6},${R + 6} 0 0 0 ${x2.toFixed(1)},${y2.toFixed(1)}" stroke="hsl(${m.hue} 72% 62%)" stroke-width="${here ? 5 : 3}" stroke-opacity="${here ? 1 : 0.35}" stroke-linecap="round" fill="none"/>`;
     }).join("");
-    const grid = [0.45, 0.7].map((e) => `<line x1="${P}" x2="${W - P}" y1="${Y(e)}" y2="${Y(e)}" stroke="rgba(255,255,255,.07)" stroke-dasharray="2 4"/>`).join("") +
-      `<line x1="${X(0.5)}" x2="${X(0.5)}" y1="${P}" y2="${H - P}" stroke="rgba(255,255,255,.07)" stroke-dasharray="2 4"/>`;
+    const labels = MOODS.map((m) => {
+      const here = m.name === mood;
+      const [x, y] = pt(m.angle, R + 19);
+      const cos = Math.cos(rad(m.angle));
+      const anchor = cos > 0.1 ? "start" : cos < -0.1 ? "end" : "middle";
+      return `<text x="${x.toFixed(1)}" y="${(y + 3.5).toFixed(1)}" text-anchor="${anchor}" class="zone-label${here ? " here" : ""}">${m.name}</text>`;
+    }).join("");
+    const rings = [0.33, 0.66, 1].map((k) => `<circle cx="${cx}" cy="${cy}" r="${R * k}" fill="none" stroke="rgba(255,255,255,${k === 1 ? 0.1 : 0.06})"/>`).join("") +
+      `<line x1="${cx - R}" x2="${cx + R}" y1="${cy}" y2="${cy}" stroke="rgba(255,255,255,.06)"/><line y1="${cy - R}" y2="${cy + R}" x1="${cx}" x2="${cx}" stroke="rgba(255,255,255,.06)"/>`;
+    const sector = mood && MOOD_BY_NAME.get(mood)
+      ? (() => {
+          const a = MOOD_BY_NAME.get(mood).angle;
+          const [x1, y1] = pt(a - 11, R), [x2, y2] = pt(a + 11, R);
+          return `<path d="M${cx},${cy} L${x1.toFixed(1)},${y1.toFixed(1)} A${R},${R} 0 0 0 ${x2.toFixed(1)},${y2.toFixed(1)} Z" fill="${accent}" fill-opacity=".12"/>`;
+        })()
+      : "";
     const hist = (session?.history || []).map((h, i, arr) => {
       const op = 0.35 + 0.65 * ((i + 1) / arr.length);
+      const [x, y] = wheelXY(h.v, cx, cy, R);
       return h.sig > 0
-        ? `<circle cx="${X(h.v[1])}" cy="${Y(h.v[0])}" r="3.2" fill="${accent}" fill-opacity="${(op * 0.75).toFixed(2)}"><title>Finished: ${esc(h.name)}</title></circle>`
-        : `<circle cx="${X(h.v[1])}" cy="${Y(h.v[0])}" r="3.2" fill="none" stroke="#9a9a9a" stroke-opacity="${op.toFixed(2)}" stroke-width="1.2"><title>Skipped: ${esc(h.name)}</title></circle>`;
+        ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="${accent}" fill-opacity="${(op * 0.75).toFixed(2)}"><title>Finished: ${esc(h.name)}</title></circle>`
+        : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.2" fill="none" stroke="#9a9a9a" stroke-opacity="${op.toFixed(2)}" stroke-width="1.2"><title>Skipped: ${esc(h.name)}</title></circle>`;
     }).join("");
     const path = session?.path?.length > 1
-      ? `<polyline points="${session.path.map((p) => `${X(p[1]).toFixed(1)},${Y(p[0]).toFixed(1)}`).join(" ")}" fill="none" stroke="${accent}" stroke-opacity=".45" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>`
+      ? `<polyline points="${session.path.map((p) => wheelXY(p, cx, cy, R).map((n) => n.toFixed(1)).join(",")).join(" ")}" fill="none" stroke="${accent}" stroke-opacity=".45" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>`
       : "";
     const me = c
-      ? `<g class="me" style="transform:translate(${X(c[1]).toFixed(1)}px,${Y(c[0]).toFixed(1)}px)">
+      ? (() => {
+          const [x, y] = wheelXY(c, cx, cy, R);
+          return `<g class="me" style="transform:translate(${x.toFixed(1)}px,${y.toFixed(1)}px)">
           <circle r="16" fill="${accent}" fill-opacity=".14"/><circle class="pulse" r="10" fill="none" stroke="${accent}" stroke-opacity=".5"/>
-          <circle r="6" fill="${accent}"/><circle r="6" fill="none" stroke="#181818" stroke-width="2"/></g>`
-      : `<text x="${W / 2}" y="${H / 2 + 4}" text-anchor="middle" fill="rgba(255,255,255,.45)" font-size="12">${session ? "Listening for your mood…" : "Play a playlist to start"}</text>`;
+          <circle r="6" fill="${accent}"/><circle r="6" fill="none" stroke="#181818" stroke-width="2"/></g>`;
+        })()
+      : `<text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="rgba(255,255,255,.45)" font-size="12">${session ? "Listening for your mood…" : "Play a playlist to start"}</text>`;
     return `<svg class="mrd-scope" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(mood ? `Mood: ${mood}` : "Mood not known yet")}">
-      <rect x="${P}" y="${P}" width="${W - 2 * P}" height="${H - 2 * P}" rx="12" fill="rgba(0,0,0,.22)" stroke="rgba(255,255,255,.08)"/>
-      ${zones}${grid}${path}${hist}${me}
-      <text class="axis" x="${W - P}" y="${H - 2}" text-anchor="end">more positive</text>
-      <text class="axis" x="${P}" y="${H - 2}">darker</text>
-      <text class="axis" x="${P - 2}" y="${P - 4}">more energy</text></svg>`;
+      <circle cx="${cx}" cy="${cy}" r="${R}" fill="rgba(0,0,0,.22)"/>
+      ${sector}${rings}${rim}${labels}${path}${hist}${me}
+      <text class="axis" x="${cx}" y="${cy - R + 13}" text-anchor="middle">energetic</text>
+      <text class="axis" x="${cx}" y="${cy + R - 6}" text-anchor="middle">calm</text>
+      <text class="axis" x="${cx + R - 6}" y="${cy - 4}" text-anchor="end">bright</text>
+      <text class="axis" x="${cx - R + 6}" y="${cy - 4}">dark</text></svg>`;
   }
 
   const pill = document.createElement("div");
@@ -1397,6 +1462,10 @@
       ? "Play a song from a playlist or Liked Songs, and Mood Radar will start reading the mood."
       : session.shifted
       ? "You skipped a few in a row, so it's trying different sounds."
+      : leaningOf(c, session.mood) && like
+      ? `Leaning ${esc(leaningOf(c, session.mood))}. Feels like your “${esc(like)}” playlist.`
+      : leaningOf(c, session.mood)
+      ? `Leaning ${esc(leaningOf(c, session.mood))}.`
       : like
       ? `Feels like your “${esc(like)}” playlist.`
       : session.heard
