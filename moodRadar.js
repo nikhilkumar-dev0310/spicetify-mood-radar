@@ -16,7 +16,7 @@
     songs: "moodRadar:songs", // track id -> [finished, skipped, last update]
     slots: "moodRadar:slots", // time of day -> usual mood
     log: "moodRadar:log", // every decision, for measuring accuracy
-    model: "moodRadar:model", // weights learned from the log
+    model: "moodRadar:model2", // what it has learned from your behaviour (updated after every song)
   };
   const loadJSON = (k, fallback) => {
     try {
@@ -648,7 +648,7 @@
   }
 
   // Taste profile (relevance feedback):
-  //   profile = seedWeight × first song + 0.35 × usual sound for this time of day
+  //   profile = seedWeight × first song + 0.35 × usual sound for this time of day + up to 0.3 × the playlist name's mood
   //           + 1.0 × average(songs you finished or liked) − 0.8 × average(songs you skipped)
   const seedWeight = () => (session.seedDropped ? 0 : Math.max(0.2, 1 - 0.2 * session.skipped.length));
   function profile() {
@@ -657,6 +657,10 @@
     if (seed) z(seed).forEach((x, i) => (p[i] += seedWeight() * x));
     const prior = slotPrior();
     if (prior && !session.seedDropped) z(prior).forEach((x, i) => (p[i] += 0.35 * x));
+    // Playlist-name hint: only a nudge for the very start, gone once you've finished two songs
+    const hintW = 0.3 * Math.max(0, 1 - session.liked.filter((e) => e.w >= 1).length / 2);
+    const hint = hintW > 0 && session.nameHint && !session.seedDropped && moodVector(session.nameHint);
+    if (hint) z(hint).forEach((x, i) => (p[i] += hintW * x));
     const liked = weightedMean(session.liked.map((e) => ({ v: z(e.v), w: e.w })));
     const skipped = weightedMean(session.skipped.map((e) => ({ v: z(e.v), w: e.w })));
     if (liked) liked.forEach((x, i) => (p[i] += x));
@@ -670,24 +674,92 @@
   }
 
   // ---------- Scoring ----------
-  // Like CineMatch's recommend.ts: a transparent weighted sum of sub-scores between 0 and 1.
+  // Like CineMatch's recommend.ts, the score is a transparent weighted sum, here on a log-odds scale
+  // ("how likely you are to finish this song"):
   //
-  //   Score = 0.30 Sound + 0.15 Provenance + 0.15 Library + 0.15 ArtistTaste + 0.10 SongMemory + 0.15 Freshness
+  //   score = 5 × (0.30 Sound + 0.15 Provenance + 0.15 Freshness)      ← sound-based, FIXED, never learned
+  //         + learned weights × behaviour features                      ← learned from what you do
   //
   //   Sound        cosine similarity to your taste profile, scaled to 0..1
   //   Provenance   share of your seeds (first song + songs you finished) that have this song among their 8 closest sounds
-  //   Library      how much this song and its artist share your other playlists with your seeds
-  //   ArtistTaste  (finished + 1) / (finished + skipped + 2) for the artist, halved per skip of theirs this session
-  //   SongMemory   same for the song itself across sessions (fades over 30 days); being in Liked Songs counts as half a finish
   //   Freshness    1 − how close it sounds to what you skipped this session
   //
-  // Once there's enough logged data, the weights are re-learned from your own finishes and skips
-  // (logistic regression), and only used if they rank better than these on recent data.
-  const PARTS = ["sound", "provenance", "library", "artist", "song", "fresh"];
-  const HAND = { sound: 0.3, provenance: 0.15, library: 0.15, artist: 0.15, song: 0.1, fresh: 0.15 };
-  const weights = () => (model?.use ? model.w : HAND);
+  // Behaviour features (centred so a typical song is 0; none of them use Spotify's audio data):
+  //   library     how much this song and its artist share your other playlists with your seeds
+  //   artist      (finished + 1) / (finished + skipped + 2) for the artist, with a head start for artists
+  //               you've put in several playlists, halved per skip of theirs this session
+  //   song        the same for the song itself (fades over 30 days); Liked Songs and multi-playlist songs get a head start
+  //   sameFin     same artist as the last song you finished
+  //   sameSkip    same artist as the last song you skipped
+  //   plLast      shares one of your playlists with the last song you finished
+  //   skipSong    how much you're skipping right now × song   (when you're skipping, favourites matter more)
+  //   skipArtist  how much you're skipping right now × artist
+  //   earlySong   start of a session × song                   (start with songs you know you like)
+  //
+  // The learned weights are a Bayesian logistic regression updated after every song (Laplace approximation,
+  // Chapelle & Li 2011). They start at the old hand-set weights, old evidence slowly fades, and the next song
+  // is picked by Thompson sampling: each pick uses weights drawn from what it currently believes, so it tries
+  // things it's unsure about and stops once it's sure.
+  const AUDIO_SCALE = 5;
+  const AUDIO_W = { sound: 0.3, provenance: 0.15, fresh: 0.15 };
+  const BFEATS = ["library", "artist", "song", "sameFin", "sameSkip", "plLast", "skipSong", "skipArtist", "earlySong"];
+  const PRIOR_M = [0.75, 1.5, 1.0, 0, 0, 0, 0, 0, 0];
+  const PRIOR_Q = 3; // prior precision (1 / variance) for each weight: early updates move it gently
+  const PRIOR_QB = 0.25;
+  const FORGET = 0.995; // per update: evidence fades towards the prior (half-life ≈ 140 songs)
+  function freshModel() {
+    return { m: PRIOR_M.slice(), q: PRIOR_M.map(() => PRIOR_Q), b0: 0, qb: PRIOR_QB, n: 0, at: Date.now() };
+  }
+  if (!model || !Array.isArray(model.m) || model.m.length !== BFEATS.length) model = freshModel();
+  const sigmoid = (x) => 1 / (1 + Math.exp(-x));
+  const dot = (w, x) => w.reduce((s, wi, i) => s + wi * x[i], 0);
+  function randn() {
+    let u = 0, v = 0;
+    while (!u) u = Math.random();
+    while (!v) v = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+  // Tempered Thompson sampling: draws use half the uncertainty, so early picks don't wander too far
+  const sampleWeights = () => model.m.map((mi, i) => mi + (CFG.ts * randn()) / Math.sqrt(model.q[i]));
+  const predictLogit = (A, b, w = model.m) => A + dot(w, b) + model.b0;
+
+  function updateModel(A, b, y, c) {
+    const p = sigmoid(predictLogit(A, b));
+    for (let i = 0; i < b.length; i++) model.q[i] = PRIOR_Q + (model.q[i] - PRIOR_Q) * FORGET;
+    model.qb = PRIOR_QB + (model.qb - PRIOR_QB) * FORGET;
+    const g = c * (y - p), h = c * p * (1 - p);
+    for (let i = 0; i < b.length; i++) {
+      model.q[i] += h * b[i] * b[i];
+      model.m[i] += (g * b[i]) / model.q[i];
+    }
+    model.qb += h;
+    model.b0 += g / model.qb;
+    model.n++;
+    model.at = Date.now();
+    saveJSON(KEYS.model, model);
+  }
+
   const NEIGHBOURS = 8;
-  const CFG = Object.assign({ explore: 0.05, probes: 0, smooth: 0.3 }, window.__moodRadarCfg || {});
+  const CFG = Object.assign({ explore: 0.05, probes: 0, smooth: 0.3, ts: 0.5 }, window.__moodRadarCfg || {});
+
+  // Playlist names as a starting hint ("Gym" → Hype, "sad songs" → Heartbreak …)
+  const NAME_HINTS = [
+    [/gym|workout|pump|beast|grind|running|\brun\b/i, "Hype"], [/party|club|dance|bhangra|wedding|baraat/i, "Party"],
+    [/sad|cry|heart ?break|broken|dard|lonely|alone/i, "Heartbreak"], [/chill|lo-?fi|relax|calm|sukoon|vibe/i, "Chill"],
+    [/focus|study|coding|concentrat|deep work/i, "Focus"], [/love|romantic|ishq|pyaar|date night/i, "Romantic"],
+    [/night|late|midnight|3 ?am|raat/i, "Late night"], [/rap|hip ?hop|drill|bars|desi hip/i, "Gritty"],
+    [/drive|road ?trip|car\b/i, "Groovy"], [/rage|angry|aggressive|metal/i, "Rage"], [/sleep|dream|ambient/i, "Dreamy"],
+    [/happy|good vibes|feel ?good|sunny|summer/i, "Feel-good"], [/hype|banger|energy|pump/i, "Hype"],
+  ];
+  const nameHintOf = (name) => (name ? NAME_HINTS.find(([re]) => re.test(name))?.[1] || null : null);
+  // A mood's typical sound as a full feature vector: the mood's own values, the playlist's average for the rest
+  function moodVector(moodName) {
+    const m = MOOD_BY_NAME.get(moodName);
+    if (!m) return null;
+    const v = stats().mean.slice();
+    for (const [k, target] of Object.entries(m.f)) v[MOOD_DIMS[k][0]] = target;
+    return v;
+  }
 
   function seedList() {
     const out = [];
@@ -696,10 +768,19 @@
     return out.slice(-10);
   }
 
+  // Head start from your own curation: artists you've put in several playlists, songs that are in several
+  function artistCuration(k) {
+    const m = lib?.artistPl.get(k);
+    if (!m) return 0;
+    let n = 0;
+    for (const i of m.keys()) if (i !== session.curIdx && i !== lib.likedIdx) n++;
+    return Math.min(1.5, 0.5 * Math.log2(1 + n));
+  }
   function artistTaste(t) {
     const parts = t.artists.map((a) => {
       const k = a.name?.toLowerCase();
-      const [f, s] = taste[k] || [0, 0];
+      let [f, s] = taste[k] || [0, 0];
+      f += artistCuration(k);
       return ((f + 1) / (f + s + 2)) * Math.pow(0.5, session.artistSkips.get(k) || 0);
     });
     return parts.length ? mean(parts) : 0.5;
@@ -707,6 +788,8 @@
   function songMemory(uri) {
     let [f, s] = memGet(idOf(uri));
     if (lib?.liked.has(uri)) f += 0.5; // in Liked Songs: a small nudge, not mood-specific
+    const n = lib ? others(lib.trackPl.get(uri)).length : 0;
+    if (n >= 2) f += Math.min(1.2, 0.4 * (n - 1)); // you put it in several playlists
     return (f + 1) / (f + s + 2);
   }
 
@@ -739,8 +822,9 @@
       return artistLink.get(artist);
     };
 
-    const w = weights();
     const usual = settings.otherLangs ? usualLangs().usual : null;
+    const lastFinPl = lib && session.lastFinUri ? others(lib.trackPl.get(session.lastFinUri)) : [];
+    const early = Math.max(0, 1 - session.heard / 4);
     return {
       prof,
       bestSeed,
@@ -756,13 +840,29 @@
           song: songMemory(u),
           fresh: v && skippedZ.length ? 1 - Math.max(0, ...skippedZ.map((k) => cosine(v, k))) : 1,
         };
-        const raw = PARTS.reduce((s, k) => s + w[k] * p[k], 0);
+        // Sound-based part: fixed weights, never learned
+        const A = AUDIO_SCALE * (AUDIO_W.sound * p.sound + AUDIO_W.provenance * p.provenance + AUDIO_W.fresh * p.fresh);
+        // Behaviour features for the learned part
+        // Centred, so a typical song scores 0 and only real signals (a familiar artist, a song you skip) move the score
+        // While it's finding a new mood, familiar artists and songs count less: your old favourites may not fit now
+        const fam = session.shifted ? 0.3 : 1;
+        const ca = (p.artist - 0.5) * fam, cs = (p.song - 0.5) * fam;
+        const b = [
+          p.library - 0.15, ca, cs,
+          artist && artist === session.lastFinArtist ? 1 : 0,
+          artist && artist === session.lastSkipArtist ? 1 : 0,
+          lastFinPl.length && jaccard(others(lib.trackPl.get(u)), lastFinPl) > 0 ? 1 : 0,
+          session.skipRate * cs, session.skipRate * ca, early * cs,
+        ].map(r3);
+        const logit = predictLogit(A, b);
+        const raw = sigmoid(logit); // chance you'll finish it, as it believes now
         const origin = t.origin || "playlist";
         const lang = langOf(t);
         // Explore other languages: lift songs outside your usual languages, still ranked by mood
-        const langBonus = settings.otherLangs && lang ? (usual.has(lang) ? -0.05 : 0.14) : 0;
-        const s = raw + Math.random() * 0.03 + (ORIGIN_BONUS[origin] || 0) + langBonus;
-        return { u, p, raw, s, zv: v, rv: vecOf(u), artist, origin, lang };
+        const langBonus = settings.otherLangs && lang ? (usual.has(lang) ? -0.25 : 0.7) : 0;
+        const bonus = 5 * (ORIGIN_BONUS[origin] || 0) + langBonus;
+        const s = logit + Math.random() * 0.15 + bonus;
+        return { u, p, A, b, raw, s, bonus, zv: v, rv: vecOf(u), artist, origin, lang };
       }),
     };
   }
@@ -798,7 +898,14 @@
       first = list[Math.floor(Math.random() * list.length)];
       first.src = "random"; // baseline: lets the stats compare Radar against plain shuffle
     } else if (list.length) {
-      first = list[0];
+      // Thompson sampling: rank by weights drawn from what it currently believes
+      const w = sampleWeights();
+      let best = list[0], bestVal = -Infinity;
+      for (const c of list) {
+        const val = predictLogit(c.A, c.b, w) + c.bonus;
+        if (val > bestVal) (bestVal = val), (best = c);
+      }
+      first = best;
       first.src = "radar";
     }
     if (first) session.nextPick = { u: first.u, src: first.src || "radar" };
@@ -897,14 +1004,22 @@
     if (!t) return;
     const pick = meta.score;
     // Log every real decision, with the score parts it had, so accuracy can be measured
+    // pred = what it expected BEFORE seeing this outcome, so accuracy measured on it is honest
     log.push({
       t: Date.now(), id: idOf(uri), src: meta.src || "radar", sig: r3(sig), slot: slotOf(),
-      raw: pick ? r3(pick.raw) : null, p: pick ? PARTS.map((k) => r3(pick.p[k])) : null, why: meta.why || null,
-      o: t.origin || "playlist", lv: settings.level, lang: langOf(t), xl: settings.otherLangs ? 1 : 0,
+      pred: pick ? r3(sigmoid(predictLogit(pick.A, pick.b))) : null, A: pick ? r3(pick.A) : null, b: pick ? pick.b : null,
+      why: meta.why || null, o: t.origin || "playlist", lv: settings.level, lang: langOf(t), xl: settings.otherLangs ? 1 : 0,
     });
     if (log.length > 4000) log = log.slice(-4000);
     saveJSON(KEYS.log, log);
     if (sig === 0) return;
+
+    // Learn from it (only clear outcomes; confidence = how strong the signal was)
+    if (pick && Math.abs(sig) >= 0.3) updateModel(pick.A, pick.b, sig > 0 ? 1 : 0, Math.min(Math.abs(sig), 1.5));
+    const ak = t.artists[0]?.name?.toLowerCase();
+    if (sig >= 1) (session.lastFinArtist = ak), (session.lastFinUri = uri);
+    if (sig <= -0.6) session.lastSkipArtist = ak;
+    session.skipRate = 0.6 * session.skipRate + 0.4 * (sig < 0 ? 1 : 0);
 
     session.heard++;
     const v = vecOf(uri);
@@ -949,7 +1064,6 @@
       if (session.path.length > 12) session.path.shift();
     }
     updateMood(true);
-    if ((log.length - (model?.fittedAt || 0)) >= 25) fitModel();
   }
 
   function updateMood(announce) {
@@ -969,7 +1083,7 @@
     for (const p of pos) for (const n of neg) wins += p > n ? 1 : p === n ? 0.5 : 0;
     return wins / (pos.length * neg.length);
   }
-  const decisive = (e) => e.p && e.sig !== 0 && Math.abs(e.sig) >= 0.3;
+  const decisive = (e) => e.sig !== 0 && Math.abs(e.sig) >= 0.3;
 
   function metrics(days = 30) {
     const since = Date.now() - days * DAY;
@@ -978,46 +1092,9 @@
       const g = recent.filter((e) => e.src === src);
       return { n: g.length, skip: g.length ? g.filter((e) => e.sig < 0).length / g.length : null, finish: g.length ? g.filter((e) => e.sig >= 1).length / g.length : null };
     };
-    const w = weights();
-    const scored = recent.filter(decisive).map((e) => ({ y: e.sig > 0 ? 1 : 0, s: PARTS.reduce((s, k, i) => s + w[k] * e.p[i], 0) }));
-    return { radar: group("radar"), random: group("random"), probe: group("probe"), total: recent.length, auc: auc(scored) };
-  }
-
-  // Re-learn the weights from your own finishes and skips. Logistic regression on the six sub-scores,
-  // trained on the older 80% of the log and checked on the newest 20%. Only used if it ranks clearly better.
-  function fitModel() {
-    const data = log.filter(decisive).map((e) => ({ x: e.p, y: e.sig > 0 ? 1 : 0 }));
-    const fittedAt = log.length;
-    if (data.length < 100 || data.filter((d) => d.y).length < 20 || data.filter((d) => !d.y).length < 20) {
-      model = { ...(model || {}), fittedAt, n: data.length };
-      saveJSON(KEYS.model, model);
-      return;
-    }
-    const cut = Math.floor(data.length * 0.8);
-    const train = data.slice(0, cut), test = data.slice(cut);
-    const b = new Array(PARTS.length).fill(0);
-    let b0 = 0;
-    for (let it = 0; it < 600; it++) {
-      const g = new Array(PARTS.length).fill(0);
-      let g0 = 0;
-      for (const d of train) {
-        const zz = b0 + d.x.reduce((s, x, i) => s + b[i] * x, 0);
-        const err = 1 / (1 + Math.exp(-zz)) - d.y;
-        g0 += err;
-        d.x.forEach((x, i) => (g[i] += err * x));
-      }
-      b0 -= (0.5 * g0) / train.length;
-      b.forEach((_, i) => (b[i] -= 0.5 * (g[i] / train.length + 0.01 * b[i])));
-    }
-    const pos = b.map((x) => Math.max(0.02, x));
-    const sum = pos.reduce((x, y) => x + y, 0);
-    const learned = Object.fromEntries(PARTS.map((k, i) => [k, r3(pos[i] / sum)]));
-    const evalW = (w) => auc(test.map((d) => ({ y: d.y, s: PARTS.reduce((s, k, i) => s + w[k] * d.x[i], 0) })));
-    const aucLearned = evalW(learned), aucHand = evalW(HAND);
-    const use = aucLearned != null && aucHand != null && aucLearned >= aucHand + 0.02;
-    model = { w: learned, use, aucLearned, aucHand, n: data.length, fittedAt, at: Date.now() };
-    saveJSON(KEYS.model, model, 0);
-    console.log("[Mood Radar] model refit", model);
+    // Honest accuracy: each prediction was made before the song's outcome was learned
+    const scored = recent.filter((e) => decisive(e) && e.pred != null).map((e) => ({ y: e.sig > 0 ? 1 : 0, s: e.pred }));
+    return { radar: group("radar"), random: group("random"), probe: group("probe"), total: recent.length, auc: auc(scored), aucN: scored.length };
   }
 
   // ---------- Session lifecycle ----------
@@ -1049,8 +1126,13 @@
         centroid: null, mood: null, heard: 0, liked: [], skipped: [], artistSkips: new Map(),
         featCount: 0, statsAt: -1, skipStreak: 0, shifted: false, probe: 0, probes: [], nextPick: null,
         current: { uri: seedUri, src: "seed", score: null },
-        history: [], path: [],
+        history: [], path: [], skipRate: 0.3, lastFinArtist: null, lastSkipArtist: null, lastFinUri: null,
+        nameHint: null,
       };
+      const plName = lib?.pls.find((p) => p.uri === playlistUri)?.name ||
+        (playlistUri !== LIKED_URI ? (await Spicetify.Platform.PlaylistAPI.getMetadata?.(playlistUri).catch(() => null))?.name : null);
+      session.nameHint = nameHintOf(plName);
+      session.plName = plName || null;
       session.centroid = rawCentre();
       session.mood = moodName(session.centroid);
       wantFeatures([seedUri], "first");
@@ -1448,7 +1530,12 @@
     2: "Adds popular songs by the artists in this playlist.",
     3: "Adds Spotify's song radio and related artists, so you hear things you haven't before.",
   };
-  const PART_NAMES = { sound: "Sounds like your mood", provenance: "Close to songs you finished", library: "Shares your playlists", artist: "Artists you finish", song: "Songs you finish", fresh: "Unlike what you skipped" };
+  const FEAT_NAMES = {
+    library: "Shares your playlists", artist: "Artists you finish", song: "Songs you finish",
+    sameFin: "Same artist as your last finished song", sameSkip: "Same artist as your last skip",
+    plLast: "In a playlist with your last finished song", skipSong: "Favourite songs when you're skipping a lot",
+    skipArtist: "Favourite artists when you're skipping a lot", earlySong: "Favourite songs at the start of a session",
+  };
 
   function renderPanel() {
     if (!panel) return;
@@ -1474,7 +1561,6 @@
     const u = settings.otherLangs ? usualLangs() : null;
     const up = session?.upNext || [];
     const m = metrics();
-    const w = weights();
     const fair = m.random.n >= 15 && m.radar.n >= 30;
     panel.innerHTML = `
       <div class="mrd-hero">
@@ -1505,6 +1591,7 @@
           </li>`).join("")}</ol>
           ${up.some((x) => x.pct) ? "" : `<p class="mrd-small">Match scores show up once you've finished two songs.</p>`}`
         : `<p class="mrd-empty">${session ? "Working out what fits…" : "Nothing queued yet."}</p>`}
+        ${session?.nameHint && !session.seedDropped && session.liked.filter((e) => e.w >= 1).length < 2 ? `<p class="mrd-small">Starting from your playlist's name: “${esc(session.plName)}” sounds ${esc(session.nameHint)}.</p>` : ""}
         ${usualSlot ? `<p class="mrd-small">You're usually ${esc(moodName(usualSlot))} in the ${slotOf()}, so that's where it starts at this time.</p>` : ""}
       </div>
 
@@ -1520,14 +1607,12 @@
               ? `You skip its picks ${Math.round((m.random.skip - m.radar.skip) * 100)} points less often than random ones.`
               : "Not beating random picks yet. It needs more listening, or this playlist all sounds alike."
             : `About 1 in 20 picks is random, as a fair comparison. ${m.random.n} of the 15 random picks needed so far.`}</p>
-          <div class="mrd-kv" style="margin-top:10px"><span title="How often a song you finished was ranked above one you skipped. 50% is a coin flip.">Ranking accuracy</span><b>${m.auc == null ? "Needs more listening" : pct(m.auc)}</b></div>
+          <div class="mrd-kv" style="margin-top:10px"><span title="How often a song you finished was predicted higher than one you skipped, using only predictions made before each song played. 50% is a coin flip.">Prediction accuracy</span><b>${m.auc == null ? "Needs more listening" : pct(m.auc)}</b></div>
           <div class="mrd-kv"><span>Songs it has learned from</span><b>${log.filter(decisive).length}</b></div>
           ${lib ? `<div class="mrd-kv"><span>Your library</span><b>${lib.pls.length} playlists, ${lib.trackPl.size} songs</b></div>` : ""}
-          <h4 style="margin:14px 0 6px">What it weighs ${model?.use ? "(learned from you)" : ""}</h4>
-          ${PARTS.map((k) => `<div class="mrd-kv"><span>${PART_NAMES[k]}</span><b>${pct(w[k])}</b></div>`).join("")}
-          <p class="mrd-small">${model?.aucLearned != null
-            ? model.use ? `Using weights learned from your listening (${pct(model.aucLearned)} vs ${pct(model.aucHand)} for the defaults).` : `Tried learning its own weights, but they weren't clearly better than the defaults (${pct(model.aucLearned)} vs ${pct(model.aucHand)}).`
-            : `After 100 clear finishes and skips it tries learning its own weights.`}</p>
+          <h4 style="margin:14px 0 6px">What it has learned about you</h4>
+          ${BFEATS.map((k, i) => ({ k, m: model.m[i], sd: 1 / Math.sqrt(model.q[i]) })).sort((x, y) => Math.abs(y.m) - Math.abs(x.m)).map((x) => `<div class="mrd-kv"><span>${FEAT_NAMES[x.k]}</span><b title="± ${x.sd.toFixed(2)} uncertainty">${x.m >= 0.05 ? "helps" : x.m <= -0.05 ? "hurts" : "no effect yet"} ${x.m >= 0 ? "+" : "−"}${Math.abs(x.m).toFixed(2)}</b></div>`).join("")}
+          <p class="mrd-small">Updated after every song you finish or skip (${model.n} so far), starting from sensible defaults. How the songs sound is matched separately and never learned from.</p>
           <div class="mrd-btns"><button class="test primary">Run self-test</button><button class="copy">Copy log</button><button class="reset">Reset learning</button></div>
           ${lastTest ? `<pre class="mrd-test">${esc(lastTest)}</pre><div class="mrd-btns"><button class="copytest">Copy results</button></div>` : ""}
         </details>
@@ -1570,7 +1655,7 @@
       }
       for (const o of [taste, songMem, slots]) for (const k of Object.keys(o)) delete o[k];
       log = [];
-      model = null;
+      model = freshModel();
       [KEYS.taste, KEYS.songs, KEYS.slots, KEYS.log, KEYS.model].forEach((k) => localStorage.removeItem(k));
       Spicetify.showNotification("Mood Radar forgot what it learned. Song analysis is kept.");
       renderPanel();
@@ -1596,7 +1681,6 @@
   } catch (_) {}
 
   renderPill();
-  if (model == null && log.length >= 100) fitModel();
   if (settings.on) setTimeout(() => startSession(true), 2000);
   setTimeout(() => settings.on && !lib && buildLibrary(), 4000);
 })();

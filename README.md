@@ -46,20 +46,32 @@ Spotify doesn't say what language a song is in, so Mood Radar guesses from the t
 
 ## How it works
 
-The ranking follows the same idea as the CineMatch recommender: a transparent weighted sum of scores between 0 and 1, so every pick can be explained.
+The ranking follows the same idea as the CineMatch recommender: a transparent weighted sum, so every pick can be explained. It's split into a part about how songs **sound**, which is fixed, and a part about what you **do**, which it learns.
 
 ```
-Score = 0.30 Sound + 0.15 Provenance + 0.15 Library + 0.15 ArtistTaste + 0.10 SongMemory + 0.15 Freshness
+Score = 5 × (0.30 Sound + 0.15 Provenance + 0.15 Freshness)      fixed, never learned
+      + learned weights × behaviour features                      learned from what you do
 ```
 
-| Part | What it measures |
+| Sound part (fixed) | What it measures |
 |---|---|
 | **Sound** | Cosine similarity between the song and your taste profile |
 | **Provenance** | How many of your seed songs (the first song and songs you finished) have this song among their 8 closest-sounding songs |
-| **Library** | How much this song and its artist share your *other* playlists with your seed songs. Your playlists are groups you made yourself, so they show which genres and moods go together for you |
-| **ArtistTaste** | How often you finish vs skip this artist: (finished + 1) / (finished + skipped + 2), halved per skip this session |
-| **SongMemory** | The same for the song itself across sessions, fading over 30 days. Being in Liked Songs counts as half a finish |
 | **Freshness** | How different it sounds from what you skipped this session |
+
+| Behaviour part (learned) | What it measures |
+|---|---|
+| **Shares your playlists** | How much this song and its artist share your *other* playlists with your seed songs. Your playlists are groups you made yourself, so they show which genres and moods go together for you |
+| **Artists you finish** | (finished + 1) / (finished + skipped + 2), with a head start for artists you've put in several playlists, halved per skip this session |
+| **Songs you finish** | The same for the song itself, fading over 30 days. Liked Songs and songs that are in several of your playlists get a head start |
+| **Same artist as your last finished song / last skip** | What just happened in this session |
+| **In a playlist with your last finished song** | Follows the thread of what you're enjoying right now |
+| **Favourites when you're skipping a lot** | Whether your favourite songs and artists matter more when nothing seems to fit |
+| **Favourites at the start of a session** | Whether you like to start with songs you know |
+
+**How it learns.** After every song you finish or skip, the behaviour weights are updated a little (an online Bayesian logistic regression). They start at sensible defaults, old evidence slowly fades so it keeps up with you, and it keeps track of how sure it is about each one. The next song is picked with Thompson sampling: each pick uses weights drawn from what it currently believes, so it tries things it's unsure about early on and settles down once it's sure. The panel's *What it has learned about you* shows each weight and whether it helps or hurts.
+
+**A cold start that isn't cold.** Before it has heard you, it already uses your curation: artists and songs you've put in several playlists start ahead, Liked Songs count, and a playlist name like *Gym*, *sad songs* or *late night* nudges the first picks towards that mood. The name hint fades as soon as you've finished two songs.
 
 ### What it learns from
 
@@ -80,15 +92,14 @@ Each song gets 10 audio features: energy, positivity, danceability, tempo, acous
 
 ### Mood changes and time of day
 
-- **Mood changes:** if you skip 3 songs in a row, Radar assumes your mood changed, drops the old profile and follows what you do next. The pill shows *finding it…* until you finish two songs.
+- **Mood changes:** if you skip 3 songs in a row, Radar assumes your mood changed, drops the old profile and follows what you do next. While it's finding the new mood, familiar artists and songs count less, since your old favourites may not fit now. The pill shows *finding it…* until you finish two songs.
 - **Time of day:** Radar remembers the usual sound of what you finish in the morning, afternoon, evening and at night, and uses it as a starting point.
 - **Smooth transitions:** the next few songs avoid big jumps in energy, tempo and loudness, near-duplicates, and the same artist twice in a row.
 
 ### Measuring accuracy
 
 - **Baseline:** about 1 in 20 picks is a random song from the playlist, on purpose. The panel compares how often Radar's picks get skipped vs random ones, which is a fair "Radar vs plain shuffle" test.
-- **Ranking accuracy (AUC):** how often a song you finished was ranked above one you skipped. 50% is a coin flip.
-- **Learned weights:** after 100 clear finishes and skips, Radar fits its own weights with logistic regression on your history. It checks them on your newest 20% of listening and only switches if they rank at least 2 points better than the defaults.
+- **Prediction accuracy (AUC):** how often a song you finished was predicted higher than one you skipped. Every prediction is logged *before* that song's outcome is learned, so the number can't flatter itself. 50% is a coin flip.
 - **Run self-test** checks every part that depends on your Spotify version (audio features, queue control, artist pages, song radio, whether outside songs really play) and shows ✅/❌ for each, with a button to copy the results.
 - **Copy log** exports everything. **Reset learning** forgets it, but keeps the audio analysis.
 
@@ -111,6 +122,8 @@ spicetify apply
 ```
 
 ## Notes
+
+- Only the behaviour part is learned. Spotify's terms don't allow training machine-learning models on Spotify content, so the sound part uses fixed weights and is never learned from.
 
 - Spotify's shuffle button turns off while Mood Radar is on, because Radar sets the order itself.
 - Spotify's public audio-features API is closed, so Mood Radar uses the internal endpoint the Spotify app itself uses. If that ever stops working, it keeps learning from your skips and finishes per artist.
