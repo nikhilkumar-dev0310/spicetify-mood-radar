@@ -779,21 +779,24 @@
 
     // Explainable "Up next" (match % only with enough real data, like CineMatch)
     const strong = prof && session.liked.filter((e) => e.w >= 1).length >= 2;
-    session.upNext = ranked.slice(0, 3).map((c, i) => {
+    session.upNext = ranked.slice(0, 4).map((c, i) => {
       const t = session.byUri.get(c.u);
-      const tags = [
-        c.origin === "artist" ? `more from ${t?.artists[0]?.name}` : c.origin === "discover" ? "new find" : null,
-        settings.otherLangs && c.lang ? LANG_NAMES[c.lang] : null,
-      ].filter(Boolean);
-      const name = (t?.name || "?") + (tags.length ? ` (${tags.join(", ")})` : "");
-      if (i === 0 && session.nextPick.src === "random") return `${name} · random pick (keeps the stats honest)`;
-      if (i === 0 && session.nextPick.src === "probe") return `${name} · trying a different sound`;
-      if (!strong) return name;
-      const pct = Math.min(97, Math.max(65, Math.round(65 + c.raw * 32)));
+      const item = {
+        name: t?.name || "Unknown song",
+        artist: t?.artists?.map((a) => a.name).filter(Boolean).join(", ") || "",
+        tag: c.origin === "artist" ? "More from this artist" : c.origin === "discover" ? "New find" : null,
+        lang: settings.otherLangs && c.lang && !(usualLangs().usual.has(c.lang)) ? LANG_NAMES[c.lang] : null,
+        pct: null,
+        why: null,
+      };
+      if (i === 0 && session.nextPick.src === "random") return { ...item, why: "Random pick, to compare against shuffle" };
+      if (i === 0 && session.nextPick.src === "probe") return { ...item, why: "Trying a different sound" };
+      if (!strong) return item;
+      item.pct = Math.min(97, Math.max(65, Math.round(65 + c.raw * 32)));
       const seed = bestSeed.get(c.u)?.[1];
       const seedName = seed && session.byUri.get(seed.uri)?.name;
-      const why = seedName ? (seed.first ? ` · like ${seedName}` : ` · because you finished ${seedName}`) : "";
-      return `${name} — ${pct}% match${why}`;
+      if (seedName) item.why = seed.first ? `Sounds like ${seedName}` : `Because you finished ${seedName}`;
+      return item;
     });
     return ranked.map((c) => c.u);
   }
@@ -823,7 +826,7 @@
     userQueued.forEach((t) => t.contextTrack?.uri && session.userQueued.add(t.contextTrack.uri));
     const nextTracks = [...userQueued, ...[...order, "spotify:delimiter"].map(queueItem)];
     await q._client.setQueue({ nextTracks, prevTracks: current.prevTracks, queueRevision: current.queueRevision });
-    console.log("[Mood Radar] queue re-ranked", { mood: moodName(session.centroid), upNext: session.upNext });
+    console.log("[Mood Radar] queue re-ranked", { mood: moodName(session.centroid), upNext: session.upNext.map((x) => x.name) });
     renderPill();
   }
 
@@ -892,6 +895,14 @@
     if (sig > 0 && session.probe === 0 && session.shifted && session.liked.length >= 2) session.shifted = false; // found it
 
     session.centroid = rawCentre() || session.centroid;
+    if (v) {
+      session.history.push({ v, sig, name: t.name });
+      if (session.history.length > 30) session.history.shift();
+    }
+    if (session.centroid) {
+      session.path.push(session.centroid.slice(0, 2));
+      if (session.path.length > 12) session.path.shift();
+    }
     updateMood(true);
     if ((log.length - (model?.fittedAt || 0)) >= 25) fitModel();
   }
@@ -993,6 +1004,7 @@
         centroid: null, mood: null, heard: 0, liked: [], skipped: [], artistSkips: new Map(),
         featCount: 0, statsAt: -1, skipStreak: 0, shifted: false, probe: 0, probes: [], nextPick: null,
         current: { uri: seedUri, src: "seed", score: null },
+        history: [], path: [],
       };
       session.centroid = rawCentre();
       session.mood = moodName(session.centroid);
@@ -1174,73 +1186,182 @@
   }
 
   // ---------- UI ----------
+  // The radar: positivity left→right, energy bottom→top, split into the six mood zones moodName() uses.
+  const MOOD_COLORS = {
+    Hype: "#F2B33D", Intense: "#EF5A68", "Feel-good": "#3DD68C",
+    Moody: "#9A88F7", Chill: "#3CC8D8", Mellow: "#93A7CB",
+  };
+  const IDLE_COLOR = "#8A8A8A";
+  const accentOf = (mood) => MOOD_COLORS[mood] || IDLE_COLOR;
+  const ZONES = [
+    { name: "Intense", x0: 0, x1: 0.5, y0: 0.7, y1: 1 }, { name: "Hype", x0: 0.5, x1: 1, y0: 0.7, y1: 1 },
+    { name: "Moody", x0: 0, x1: 0.5, y0: 0.45, y1: 0.7 }, { name: "Feel-good", x0: 0.5, x1: 1, y0: 0.45, y1: 0.7 },
+    { name: "Mellow", x0: 0, x1: 0.5, y0: 0, y1: 0.45 }, { name: "Chill", x0: 0.5, x1: 1, y0: 0, y1: 0.45 },
+  ];
+
   const CSS = `
-  .mrd-pill { position:fixed; right:24px; bottom:166px; z-index:9999; display:flex; align-items:center; gap:8px;
-    padding:6px 6px 6px 12px; border-radius:999px; background:rgba(24,24,24,.92); color:#fff; font:600 12px/1 system-ui, sans-serif;
-    box-shadow:0 4px 12px rgba(0,0,0,.5); border:1px solid rgba(255,255,255,.12); cursor:pointer; user-select:none; }
-  .mrd-pill:hover { border-color:rgba(255,255,255,.3); }
-  .mrd-pill.off { padding:6px 12px; color:#b3b3b3; }
-  .mrd-pill button { border:none; background:rgba(255,255,255,.1); color:#fff; width:20px; height:20px; border-radius:50%; cursor:pointer; font-size:11px; }
-  .mrd-pill button:hover { background:rgba(255,255,255,.25); }
-  .mrd-dot { width:8px; height:8px; border-radius:50%; background:var(--spice-button, #1db954); animation:mrd-pulse 1.6s infinite ease-in-out; }
-  .mrd-pill.off .mrd-dot { background:#666; animation:none; }
-  @keyframes mrd-pulse { 50% { opacity:.4 } }
-  .mrd-panel { position:fixed; right:24px; bottom:206px; z-index:9999; width:340px; max-height:calc(100vh - 240px); overflow:auto; padding:16px 18px;
-    border-radius:14px; background:#181818; color:#fff; font:13px/1.45 system-ui, sans-serif; box-shadow:0 16px 48px rgba(0,0,0,.6);
-    border:1px solid rgba(255,255,255,.1); }
-  .mrd-panel h3 { margin:0 0 2px; font-size:16px; }
-  .mrd-panel .sub { color:#b3b3b3; font-size:12px; margin-bottom:10px; }
-  .mrd-panel .sec { margin-top:12px; font-size:11px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:#8a8a8a; }
-  .mrd-panel .row { display:flex; justify-content:space-between; gap:10px; padding:3px 0; }
-  .mrd-panel .row b { font-weight:600; }
-  .mrd-panel .bar { height:6px; border-radius:3px; background:#2a2a2a; margin:2px 0 6px; overflow:hidden; }
-  .mrd-panel .bar i { display:block; height:100%; background:var(--spice-button, #1db954); }
-  .mrd-panel .bar.grey i { background:#777; }
-  .mrd-panel .note { color:#8a8a8a; font-size:11px; margin-top:4px; }
-  .mrd-panel ol { margin:4px 0 0; padding-left:18px; }
-  .mrd-seg { display:flex; gap:4px; margin-top:6px; background:#242424; padding:3px; border-radius:999px; }
-  .mrd-seg button { flex:1; border:none; background:none; color:#b3b3b3; padding:6px 4px; border-radius:999px; cursor:pointer; font:600 11px system-ui, sans-serif; }
-  .mrd-seg button.on { background:#fff; color:#000; }
-  .mrd-check { display:flex; align-items:center; gap:8px; margin-top:10px; cursor:pointer; font-weight:600; }
-  .mrd-check input { accent-color:var(--spice-button, #1db954); width:15px; height:15px; }
-  .mrd-test { white-space:pre-wrap; background:#0d0d0d; border-radius:8px; padding:8px; font:11px/1.45 ui-monospace, Menlo, monospace; margin:10px 0 0; color:#ddd; }
-  .mrd-panel .btns { display:flex; gap:8px; margin-top:14px; }
-  .mrd-panel .btns button { flex:1; border:1px solid rgba(255,255,255,.2); background:none; color:#fff; border-radius:999px; padding:7px 10px; cursor:pointer; font-size:12px; font-weight:600; }
-  .mrd-panel .btns button:hover { border-color:#fff; }
-  .mrd-panel .btns button.danger.armed { background:#e22134; border-color:#e22134; }`;
+  .mrd-pill, .mrd-panel { --mrd-accent:${IDLE_COLOR}; font-family:var(--encore-body-font-stack, var(--font-family, "SpotifyMixUI", "CircularSp", system-ui, sans-serif)); -webkit-font-smoothing:antialiased; }
+  .mrd-pill { position:fixed; right:24px; bottom:166px; z-index:9999; display:flex; align-items:center; gap:9px; height:36px;
+    padding:0 6px 0 8px; border-radius:999px; background:#1f1f1f; color:#fff; font-size:13px; font-weight:700;
+    box-shadow:0 8px 24px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.07); cursor:pointer; user-select:none;
+    transition:box-shadow .2s; }
+  .mrd-pill:hover { box-shadow:0 8px 24px rgba(0,0,0,.45), inset 0 0 0 1px color-mix(in srgb, var(--mrd-accent) 55%, transparent); }
+  .mrd-pill:focus-visible, .mrd-panel :focus-visible { outline:2px solid #fff; outline-offset:2px; }
+  .mrd-pill.off { padding:0 14px 0 8px; color:#a7a7a7; font-weight:600; }
+  .mrd-glyph { width:22px; height:22px; flex:none; }
+  .mrd-pill .mrd-name { white-space:nowrap; }
+  .mrd-badge { font-size:11px; font-weight:700; color:var(--mrd-accent); background:color-mix(in srgb, var(--mrd-accent) 16%, transparent); padding:3px 7px; border-radius:999px; }
+  .mrd-x { border:none; background:transparent; color:#a7a7a7; width:24px; height:24px; border-radius:50%; cursor:pointer; font-size:12px; line-height:1; }
+  .mrd-x:hover { background:rgba(255,255,255,.1); color:#fff; }
+
+  .mrd-panel { position:fixed; right:24px; bottom:212px; z-index:9999; width:360px; max-height:calc(100vh - 250px); overflow:auto;
+    border-radius:16px; background:#181818; color:#fff; font-size:13px; line-height:1.45;
+    box-shadow:0 24px 64px rgba(0,0,0,.65), inset 0 0 0 1px rgba(255,255,255,.06); scrollbar-width:thin; }
+  .mrd-hero { padding:18px 18px 16px; background:radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--mrd-accent) 22%, #181818) 0%, #181818 70%); }
+  .mrd-scope { display:block; width:100%; height:auto; }
+  .mrd-scope .zone-label { font-size:9.5px; font-weight:700; fill:rgba(255,255,255,.28); }
+  .mrd-scope .zone-label.here { fill:var(--mrd-accent); }
+  .mrd-scope .axis { font-size:9px; fill:rgba(255,255,255,.35); }
+  .mrd-scope .me { transition:transform .7s cubic-bezier(.2,.8,.2,1); }
+  .mrd-mood { margin:12px 0 0; font-size:30px; font-weight:800; letter-spacing:-.02em; line-height:1.05; color:#fff; }
+  .mrd-mood small { display:block; margin-top:6px; font-size:13px; font-weight:500; letter-spacing:0; color:#b3b3b3; line-height:1.4; }
+  .mrd-sec { padding:14px 18px; border-top:1px solid rgba(255,255,255,.06); }
+  .mrd-sec h4 { margin:0 0 10px; font-size:14px; font-weight:700; color:#fff; }
+  .mrd-seg { display:grid; grid-template-columns:repeat(3,1fr); gap:2px; background:#242424; padding:3px; border-radius:10px; }
+  .mrd-seg button { border:none; background:none; color:#b3b3b3; padding:8px 4px; border-radius:8px; cursor:pointer; font:inherit; font-size:12px; font-weight:700; }
+  .mrd-seg button:hover { color:#fff; }
+  .mrd-seg button.on { background:#3a3a3a; color:#fff; box-shadow:inset 0 -2px 0 var(--mrd-accent); }
+  .mrd-hint { margin:8px 0 0; color:#a7a7a7; font-size:12px; }
+  .mrd-switch { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:14px; cursor:pointer; font-weight:700; }
+  .mrd-switch input { position:absolute; opacity:0; pointer-events:none; }
+  .mrd-switch .track { width:34px; height:20px; border-radius:999px; background:#4d4d4d; position:relative; flex:none; transition:background .2s; }
+  .mrd-switch .track::after { content:""; position:absolute; top:3px; left:3px; width:14px; height:14px; border-radius:50%; background:#fff; transition:transform .2s; }
+  .mrd-switch input:checked + .track { background:var(--mrd-accent); }
+  .mrd-switch input:checked + .track::after { transform:translateX(14px); }
+  .mrd-switch input:focus-visible + .track { outline:2px solid #fff; outline-offset:2px; }
+  .mrd-langs { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .mrd-chip { font-size:11.5px; font-weight:600; color:#d6d6d6; background:#2a2a2a; padding:4px 9px; border-radius:999px; }
+  .mrd-next { list-style:none; margin:0; padding:0; display:grid; gap:12px; }
+  .mrd-next li { display:grid; grid-template-columns:1fr auto; gap:2px 12px; align-items:baseline; }
+  .mrd-next .t { font-weight:700; color:#fff; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mrd-next .a { grid-column:1; color:#a7a7a7; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mrd-next .w { grid-column:1 / -1; color:#a7a7a7; font-size:12px; }
+  .mrd-next .tags { grid-column:1 / -1; display:flex; gap:6px; margin-top:3px; }
+  .mrd-next .tags span { font-size:11px; font-weight:700; color:var(--mrd-accent); }
+  .mrd-match { grid-row:1 / span 2; grid-column:2; text-align:right; font-size:15px; font-weight:800; color:var(--mrd-accent); font-variant-numeric:tabular-nums; }
+  .mrd-empty { color:#a7a7a7; font-size:12.5px; margin:0; }
+  .mrd-panel details > summary { list-style:none; cursor:pointer; display:flex; justify-content:space-between; align-items:center; font-size:14px; font-weight:700; }
+  .mrd-panel details > summary::-webkit-details-marker { display:none; }
+  .mrd-panel details > summary::after { content:"+"; font-size:18px; font-weight:400; color:#a7a7a7; }
+  .mrd-panel details[open] > summary::after { content:"−"; }
+  .mrd-vs { display:grid; grid-template-columns:auto 1fr auto; gap:8px 10px; align-items:center; margin-top:12px; font-size:12.5px; }
+  .mrd-vs .bar { height:8px; border-radius:4px; background:#2a2a2a; overflow:hidden; }
+  .mrd-vs .bar i { display:block; height:100%; background:var(--mrd-accent); border-radius:4px; }
+  .mrd-vs .bar.shuffle i { background:#6a6a6a; }
+  .mrd-vs b { font-variant-numeric:tabular-nums; }
+  .mrd-kv { display:flex; justify-content:space-between; gap:10px; padding:4px 0; font-size:12.5px; color:#cfcfcf; }
+  .mrd-kv b { color:#fff; font-variant-numeric:tabular-nums; }
+  .mrd-small { color:#8f8f8f; font-size:11.5px; margin:6px 0 0; }
+  .mrd-btns { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
+  .mrd-btns button { border:none; background:#2a2a2a; color:#fff; border-radius:999px; padding:8px 14px; cursor:pointer; font:inherit; font-size:12px; font-weight:700; }
+  .mrd-btns button:hover { background:#3a3a3a; }
+  .mrd-btns button.primary { background:#fff; color:#000; }
+  .mrd-btns button.armed { background:#e22134; }
+  .mrd-test { white-space:pre-wrap; background:#121212; border-radius:10px; padding:10px; font:11px/1.5 ui-monospace, Menlo, monospace; margin:12px 0 0; color:#d6d6d6; }
+  @media (prefers-reduced-motion: reduce) { .mrd-scope .me, .mrd-switch .track, .mrd-switch .track::after { transition:none; } .mrd-scope .pulse { display:none; } }`;
   const st = document.createElement("style");
   st.textContent = CSS;
   document.head.appendChild(st);
 
+  // Small radar for the pill: the current mood as a dot inside a ring
+  function glyphSVG(c, accent) {
+    const x = c ? 4 + clamp01(c[1]) * 14 : 11, y = c ? 18 - clamp01(c[0]) * 14 : 11;
+    return `<svg class="mrd-glyph" viewBox="0 0 22 22" aria-hidden="true">
+      <circle cx="11" cy="11" r="10" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="1.2"/>
+      <circle cx="11" cy="11" r="5.5" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="1"/>
+      <line x1="11" y1="2" x2="11" y2="20" stroke="rgba(255,255,255,.12)"/><line x1="2" y1="11" x2="20" y2="11" stroke="rgba(255,255,255,.12)"/>
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" fill="${accent}"/></svg>`;
+  }
+
+  // Big radar for the panel
+  function scopeSVG() {
+    const W = 324, H = 236, P = 14;
+    const X = (v) => P + clamp01(v) * (W - 2 * P);
+    const Y = (e) => P + (1 - clamp01(e)) * (H - 2 * P);
+    const c = session?.centroid;
+    const mood = session?.mood;
+    const accent = accentOf(mood);
+    const zones = ZONES.map((z) => {
+      const here = z.name === mood;
+      const lx = z.x0 < 0.5 ? X(z.x0) + 8 : X(z.x1) - 8;
+      const ly = Y(z.y1) + 15;
+      return `<rect x="${X(z.x0)}" y="${Y(z.y1)}" width="${X(z.x1) - X(z.x0)}" height="${Y(z.y0) - Y(z.y1)}" fill="${here ? accent : "transparent"}" fill-opacity="${here ? 0.08 : 0}"/>
+        <text class="zone-label${here ? " here" : ""}" x="${lx}" y="${ly}" text-anchor="${z.x0 < 0.5 ? "start" : "end"}">${z.name}</text>`;
+    }).join("");
+    const grid = [0.45, 0.7].map((e) => `<line x1="${P}" x2="${W - P}" y1="${Y(e)}" y2="${Y(e)}" stroke="rgba(255,255,255,.07)" stroke-dasharray="2 4"/>`).join("") +
+      `<line x1="${X(0.5)}" x2="${X(0.5)}" y1="${P}" y2="${H - P}" stroke="rgba(255,255,255,.07)" stroke-dasharray="2 4"/>`;
+    const hist = (session?.history || []).map((h, i, arr) => {
+      const op = 0.35 + 0.65 * ((i + 1) / arr.length);
+      return h.sig > 0
+        ? `<circle cx="${X(h.v[1])}" cy="${Y(h.v[0])}" r="3.2" fill="${accent}" fill-opacity="${(op * 0.75).toFixed(2)}"><title>Finished: ${esc(h.name)}</title></circle>`
+        : `<circle cx="${X(h.v[1])}" cy="${Y(h.v[0])}" r="3.2" fill="none" stroke="#9a9a9a" stroke-opacity="${op.toFixed(2)}" stroke-width="1.2"><title>Skipped: ${esc(h.name)}</title></circle>`;
+    }).join("");
+    const path = session?.path?.length > 1
+      ? `<polyline points="${session.path.map((p) => `${X(p[1]).toFixed(1)},${Y(p[0]).toFixed(1)}`).join(" ")}" fill="none" stroke="${accent}" stroke-opacity=".45" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>`
+      : "";
+    const me = c
+      ? `<g class="me" style="transform:translate(${X(c[1]).toFixed(1)}px,${Y(c[0]).toFixed(1)}px)">
+          <circle r="16" fill="${accent}" fill-opacity=".14"/><circle class="pulse" r="10" fill="none" stroke="${accent}" stroke-opacity=".5"/>
+          <circle r="6" fill="${accent}"/><circle r="6" fill="none" stroke="#181818" stroke-width="2"/></g>`
+      : `<text x="${W / 2}" y="${H / 2 + 4}" text-anchor="middle" fill="rgba(255,255,255,.45)" font-size="12">${session ? "Listening for your mood…" : "Play a playlist to start"}</text>`;
+    return `<svg class="mrd-scope" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(mood ? `Mood: ${mood}` : "Mood not known yet")}">
+      <rect x="${P}" y="${P}" width="${W - 2 * P}" height="${H - 2 * P}" rx="12" fill="rgba(0,0,0,.22)" stroke="rgba(255,255,255,.08)"/>
+      ${zones}${grid}${path}${hist}${me}
+      <text class="axis" x="${W - P}" y="${H - 2}" text-anchor="end">more positive</text>
+      <text class="axis" x="${P}" y="${H - 2}">darker</text>
+      <text class="axis" x="${P - 2}" y="${P - 4}">more energy</text></svg>`;
+  }
+
   const pill = document.createElement("div");
   pill.className = "mrd-pill";
-  pill.innerHTML = `<span class="mrd-dot"></span><span class="mrd-text"></span><button title="Turn Mood Radar off">✕</button>`;
+  pill.tabIndex = 0;
+  pill.setAttribute("role", "button");
   pill.onclick = (e) => {
-    if (e.target.tagName === "BUTTON" || !settings.on) toggle();
+    if (e.target.closest(".mrd-x") || !settings.on) toggle();
     else togglePanel();
+  };
+  pill.onkeydown = (e) => {
+    if (e.key === "Enter" || e.key === " ") (e.preventDefault(), pill.click());
   };
   document.body.appendChild(pill);
 
+  function moodLine() {
+    if (!session) return starting ? "Reading playlist…" : "Waiting for a playlist";
+    if (session.shifted) return "Finding your mood…";
+    return session.mood || (featBroken ? "Learning from skips" : "Reading your mood…");
+  }
+
   function renderPill() {
     const on = settings.on;
+    const accent = on ? accentOf(session?.mood) : IDLE_COLOR;
+    pill.style.setProperty("--mrd-accent", accent);
     pill.classList.toggle("off", !on);
-    pill.querySelector("button").style.display = on ? "" : "none";
-    const text = pill.querySelector(".mrd-text");
     if (!on) {
-      text.textContent = "Mood Radar";
-      pill.title = "Turn on Mood Radar: it learns your mood from what you skip and finish, and reorders the playlist to match";
+      pill.innerHTML = `${glyphSVG(null, "#5a5a5a")}<span class="mrd-name">Mood Radar</span>`;
+      pill.title = "Turn on Mood Radar: it learns your mood from what you skip and finish, and reorders what's next";
+      pill.setAttribute("aria-label", "Turn on Mood Radar");
       return;
     }
-    pill.title = "Click for details";
-    if (!session) text.textContent = starting ? "Reading playlist…" : "Radar: waiting for a playlist";
-    else if (session.shifted) text.textContent = "Mood: finding it…";
-    else text.textContent = session.mood ? `Mood: ${session.mood}` : featBroken ? "Learning from your skips" : "Reading your mood…";
-    if (session && (settings.level > 1 || settings.otherLangs)) text.textContent += ` · L${settings.level}${settings.otherLangs ? " 🌐" : ""}`;
+    const badges = [settings.level === 2 ? "+ artists" : settings.level === 3 ? "All Spotify" : null, settings.otherLangs ? "New languages" : null].filter(Boolean);
+    pill.innerHTML = `${glyphSVG(session?.centroid, accent)}<span class="mrd-name">${esc(moodLine())}</span>${badges.map((b) => `<span class="mrd-badge">${b}</span>`).join("")}<button class="mrd-x" title="Turn Mood Radar off" aria-label="Turn Mood Radar off">✕</button>`;
+    pill.title = "Open Mood Radar";
+    pill.setAttribute("aria-label", `Mood Radar: ${moodLine()}. Open details`);
     if (panel) renderPanel();
   }
 
   let panel = null;
   let lastTest = null;
+  let statsOpen = false;
   function hidePanel() {
     panel?.remove();
     panel = null;
@@ -1249,60 +1370,107 @@
     if (panel) return hidePanel();
     panel = document.createElement("div");
     panel.className = "mrd-panel";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Mood Radar");
     document.body.appendChild(panel);
     renderPanel();
   }
   const pct = (x) => (x == null ? "–" : Math.round(x * 100) + "%");
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+  const LEVEL_HINTS = {
+    1: "Only songs from the playlist you're playing.",
+    2: "Adds popular songs by the artists in this playlist.",
+    3: "Adds Spotify's song radio and related artists, so you hear things you haven't before.",
+  };
+  const PART_NAMES = { sound: "Sounds like your mood", provenance: "Close to songs you finished", library: "Shares your playlists", artist: "Artists you finish", song: "Songs you finish", fresh: "Unlike what you skipped" };
+
   function renderPanel() {
     if (!panel) return;
-    const m = metrics();
+    const accent = accentOf(session?.mood);
+    panel.style.setProperty("--mrd-accent", accent);
+    const scrollTop = panel.scrollTop;
     const c = session?.centroid;
     const like = c && closestPlaylist(c);
-    const usual = slotPrior();
+    const usualSlot = slotPrior();
+    const sub = !session
+      ? "Play a song from a playlist or Liked Songs, and Mood Radar will start reading the mood."
+      : session.shifted
+      ? "You skipped a few in a row, so it's trying different sounds."
+      : like
+      ? `Feels like your “${esc(like)}” playlist.`
+      : session.heard
+      ? `Learned from ${session.heard} song${session.heard === 1 ? "" : "s"} so far.`
+      : "Skip what doesn't fit. It learns from every song.";
+    const u = settings.otherLangs ? usualLangs() : null;
+    const up = session?.upNext || [];
+    const m = metrics();
     const w = weights();
     const fair = m.random.n >= 15 && m.radar.n >= 30;
     panel.innerHTML = `
-      <h3>${esc(session?.mood ? "Mood: " + session.mood : "Mood Radar")}</h3>
-      <div class="sub">${session ? `${session.heard} songs judged this session` : "Play something from a playlist"}${like ? ` · feels like your “${esc(like)}” playlist` : ""}</div>
-      <div class="sec">Songs from</div>
-      <div class="mrd-seg">${[1, 2, 3].map((l) => `<button data-level="${l}" class="${settings.level === l ? "on" : ""}">${l}. ${LEVELS[l]}</button>`).join("")}</div>
-      <div class="note">${{ 1: "Only songs in the playlist you're playing.", 2: "Also other popular songs by the artists in this playlist.", 3: "Also Spotify's song radio and related artists, for songs you may never have heard." }[settings.level]}${session?.expanding ? " Finding songs…" : ""}</div>
-      <label class="mrd-check"><input type="checkbox" class="xl" ${settings.otherLangs ? "checked" : ""}> Explore other languages</label>
-      ${settings.otherLangs ? (() => {
-        const u = usualLangs();
-        const list = u.shares.slice(0, 3).map(([l, sh]) => `${LANG_NAMES[l] || l} ${pct(sh)}`).join(", ");
-        return `<div class="note">${list ? `You mostly listen in ${esc(list)}. ` : ""}Songs in other languages get pushed up, still matched to your mood.${settings.level === 1 ? " Works best with level 2 or 3, since one playlist rarely has many." : ""}</div>`;
-      })() : ""}
-      ${c ? `<div class="sec">Current sound</div>
-        ${[["Energy", c[0]], ["Positivity", c[1]], ["Danceability", c[2]], ["Rap / speech", c[5]]].map(([n, x]) => `<div class="row"><span>${n}</span><b>${pct(x)}</b></div><div class="bar"><i style="width:${pct(x)}"></i></div>`).join("")}` : ""}
-      ${usual ? `<div class="note">Usually ${esc(moodName(usual))} in the ${slotOf()}, so that's the starting point at this time.</div>` : ""}
-      ${session?.upNext?.length ? `<div class="sec">Up next</div><ol>${session.upNext.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>` : ""}
-      <div class="sec">Accuracy, last 30 days</div>
-      <div class="row"><span>Radar picks skipped</span><b>${pct(m.radar.skip)} <span style="color:#8a8a8a">of ${m.radar.n}</span></b></div>
-      <div class="bar"><i style="width:${pct(m.radar.skip)}"></i></div>
-      <div class="row"><span>Random picks skipped</span><b>${pct(m.random.skip)} <span style="color:#8a8a8a">of ${m.random.n}</span></b></div>
-      <div class="bar grey"><i style="width:${pct(m.random.skip)}"></i></div>
-      <div class="note">${fair
-        ? m.radar.skip < m.random.skip
-          ? `Radar picks get skipped ${Math.round((m.random.skip - m.radar.skip) * 100)} points less than plain shuffle.`
-          : "Radar isn't beating plain shuffle yet. It needs more listening, or this playlist is very uniform."
-        : "About 1 in 20 picks is random on purpose, to compare against plain shuffle. Needs ~15 random picks for a fair comparison."}</div>
-      <div class="row" style="margin-top:6px"><span title="How often a song you finished was ranked above one you skipped. 50% = coin flip.">Ranking accuracy (AUC)</span><b>${m.auc == null ? "needs more data" : pct(m.auc)}</b></div>
-      <div class="sec">Weights ${model?.use ? "(learned from you)" : "(default)"}</div>
-      ${PARTS.map((k) => `<div class="row"><span>${{ sound: "Sound match", provenance: "Near your seeds", library: "Shares your playlists", artist: "Artist you finish", song: "Song you finish", fresh: "Unlike your skips" }[k]}</span><b>${pct(w[k])}</b></div>`).join("")}
-      <div class="note">${model?.aucLearned != null
-        ? `Learned weights: ${pct(model.aucLearned)} vs default ${pct(model.aucHand)} on your newest data. ${model.use ? "Using learned." : "Keeping default (not clearly better)."}`
-        : `Re-learns the weights from your listening after 100 clear finishes/skips (${log.filter(decisive).length} so far).`}</div>
-      ${lib ? `<div class="note">Library: ${lib.pls.length} playlists, ${lib.trackPl.size} songs indexed.</div>` : ""}
-      <div class="btns"><button class="test">Run self-test</button><button class="copy">Copy log</button><button class="danger reset">Reset learning</button></div>
-      ${lastTest ? `<pre class="mrd-test">${esc(lastTest)}</pre><div class="btns"><button class="copytest">Copy self-test results</button></div>` : ""}`;
+      <div class="mrd-hero">
+        ${scopeSVG()}
+        <p class="mrd-mood">${esc(session?.shifted ? "Finding it…" : session?.mood || "Mood Radar")}<small>${sub}</small></p>
+      </div>
+
+      <div class="mrd-sec">
+        <h4>Where songs come from</h4>
+        <div class="mrd-seg" role="radiogroup" aria-label="Where songs come from">
+          ${[["Playlist", 1], ["+ Artists", 2], ["All Spotify", 3]].map(([label, l]) => `<button role="radio" aria-checked="${settings.level === l}" data-level="${l}" class="${settings.level === l ? "on" : ""}">${label}</button>`).join("")}
+        </div>
+        <p class="mrd-hint">${LEVEL_HINTS[settings.level]}${session?.expanding ? " Finding songs now…" : ""}</p>
+        <label class="mrd-switch"><span>Explore other languages</span><input type="checkbox" class="xl" ${settings.otherLangs ? "checked" : ""}><span class="track"></span></label>
+        ${u ? `<div class="mrd-langs">${u.shares.slice(0, 3).map(([l, sh]) => `<span class="mrd-chip">${esc(LANG_NAMES[l] || l)} ${pct(sh)}</span>`).join("")}</div>
+          <p class="mrd-hint">These are your usual languages. Songs in anything else move up, still matched to your mood.${settings.level === 1 ? " One playlist rarely has many, so try + Artists or All Spotify." : ""}</p>` : ""}
+      </div>
+
+      <div class="mrd-sec">
+        <h4>Up next</h4>
+        ${up.length ? `<ol class="mrd-next">${up.map((x) => `
+          <li>
+            <span class="t">${esc(x.name)}</span>
+            ${x.pct ? `<span class="mrd-match" title="How well it fits your mood right now">${x.pct}%</span>` : ""}
+            <span class="a">${esc(x.artist)}</span>
+            ${x.why ? `<span class="w">${esc(x.why)}</span>` : ""}
+            ${x.tag || x.lang ? `<span class="tags">${[x.tag, x.lang].filter(Boolean).map((t) => `<span>${esc(t)}</span>`).join("")}</span>` : ""}
+          </li>`).join("")}</ol>
+          ${up.some((x) => x.pct) ? "" : `<p class="mrd-small">Match scores show up once you've finished two songs.</p>`}`
+        : `<p class="mrd-empty">${session ? "Working out what fits…" : "Nothing queued yet."}</p>`}
+        ${usualSlot ? `<p class="mrd-small">You're usually ${esc(moodName(usualSlot))} in the ${slotOf()}, so that's where it starts at this time.</p>` : ""}
+      </div>
+
+      <div class="mrd-sec">
+        <details ${statsOpen ? "open" : ""}>
+          <summary>How well it's working</summary>
+          <div class="mrd-vs">
+            <span>Mood Radar picks skipped</span><div class="bar"><i style="width:${pct(m.radar.skip ?? 0)}"></i></div><b>${pct(m.radar.skip)}</b>
+            <span>Random picks skipped</span><div class="bar shuffle"><i style="width:${pct(m.random.skip ?? 0)}"></i></div><b>${pct(m.random.skip)}</b>
+          </div>
+          <p class="mrd-small">${fair
+            ? m.radar.skip < m.random.skip
+              ? `You skip its picks ${Math.round((m.random.skip - m.radar.skip) * 100)} points less often than random ones.`
+              : "Not beating random picks yet. It needs more listening, or this playlist all sounds alike."
+            : `About 1 in 20 picks is random, as a fair comparison. ${m.random.n} of the 15 random picks needed so far.`}</p>
+          <div class="mrd-kv" style="margin-top:10px"><span title="How often a song you finished was ranked above one you skipped. 50% is a coin flip.">Ranking accuracy</span><b>${m.auc == null ? "Needs more listening" : pct(m.auc)}</b></div>
+          <div class="mrd-kv"><span>Songs it has learned from</span><b>${log.filter(decisive).length}</b></div>
+          ${lib ? `<div class="mrd-kv"><span>Your library</span><b>${lib.pls.length} playlists, ${lib.trackPl.size} songs</b></div>` : ""}
+          <h4 style="margin:14px 0 6px">What it weighs ${model?.use ? "(learned from you)" : ""}</h4>
+          ${PARTS.map((k) => `<div class="mrd-kv"><span>${PART_NAMES[k]}</span><b>${pct(w[k])}</b></div>`).join("")}
+          <p class="mrd-small">${model?.aucLearned != null
+            ? model.use ? `Using weights learned from your listening (${pct(model.aucLearned)} vs ${pct(model.aucHand)} for the defaults).` : `Tried learning its own weights, but they weren't clearly better than the defaults (${pct(model.aucLearned)} vs ${pct(model.aucHand)}).`
+            : `After 100 clear finishes and skips it tries learning its own weights.`}</p>
+          <div class="mrd-btns"><button class="test primary">Run self-test</button><button class="copy">Copy log</button><button class="reset">Reset learning</button></div>
+          ${lastTest ? `<pre class="mrd-test">${esc(lastTest)}</pre><div class="mrd-btns"><button class="copytest">Copy results</button></div>` : ""}
+        </details>
+      </div>`;
+    panel.scrollTop = scrollTop;
+    panel.querySelector("details").ontoggle = (e) => (statsOpen = e.target.open);
     panel.querySelectorAll(".mrd-seg button").forEach((b) => (b.onclick = () => setLevel(+b.dataset.level)));
     panel.querySelector(".xl").onchange = (e) => {
       settings.otherLangs = e.target.checked;
       saveSettings();
       if (session) scheduleRequeue(0);
+      renderPill();
       renderPanel();
     };
     panel.querySelector(".test").onclick = async (e) => {
@@ -1327,7 +1495,7 @@
     reset.onclick = () => {
       if (!reset.classList.contains("armed")) {
         reset.classList.add("armed");
-        reset.textContent = "Click again to reset";
+        reset.textContent = "Click again to forget everything";
         setTimeout(() => reset.isConnected && (reset.classList.remove("armed"), (reset.textContent = "Reset learning")), 3000);
         return;
       }
@@ -1335,12 +1503,15 @@
       log = [];
       model = null;
       [KEYS.taste, KEYS.songs, KEYS.slots, KEYS.log, KEYS.model].forEach((k) => localStorage.removeItem(k));
-      Spicetify.showNotification("Mood Radar forgot what it learned (audio analysis is kept).");
+      Spicetify.showNotification("Mood Radar forgot what it learned. Song analysis is kept.");
       renderPanel();
     };
   }
   document.addEventListener("mousedown", (e) => {
     if (panel && !panel.contains(e.target) && !pill.contains(e.target)) hidePanel();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && panel) hidePanel();
   });
 
   // ---------- Entry points ----------
