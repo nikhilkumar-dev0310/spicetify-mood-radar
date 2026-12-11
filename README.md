@@ -26,6 +26,20 @@ Mood Radar knows 16 moods. Each one is a typical sound, described by the feature
 
 Your current mood is whichever one your recent listening sounds closest to. When a second mood is nearly as close, the panel says *Leaning Late night*, for example. A new mood has to be clearly closer before the label changes, so it doesn't flicker between neighbours. In the panel they sit around a wheel, each with its own colour, and the pill and panel take on the colour of your current mood.
 
+## Variety
+
+Mood Radar never plays the same song twice in a session, and keeps anything you've heard in the last 4 hours out of the queue, even across Spotify restarts. It also recognises the same song under different Spotify IDs (single, album, deluxe or regional copies), so those don't sneak back in as "new" songs.
+
+On top of that, the **Variety** setting in the panel decides how much it mixes things up:
+
+| Setting | What it does |
+|---|---|
+| **Familiar** | Sticks closer to your favourite artists |
+| **Balanced** (default) | Spreads artists out and keeps recent songs from coming back too soon |
+| **Explore** | Pushes hard for artists and songs you haven't heard lately |
+
+These are fixed rules, separate from the learning, so learning what you like can't turn into the same few artists on loop.
+
 ## Levels: how far it reaches
 
 Open the panel (click the pill) and pick where songs can come from:

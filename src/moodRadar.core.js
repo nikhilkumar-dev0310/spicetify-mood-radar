@@ -20,6 +20,7 @@
     slots: "moodRadar:slots", // time of day -> usual mood
     log: "moodRadar:log", // every decision, for measuring accuracy
     model: "moodRadar:model2", // what it has learned from your behaviour (updated after every song)
+    plays: "moodRadar:plays", // track id -> when it last played (for variety across restarts)
   };
   const loadJSON = (k, fallback) => {
     try {
@@ -41,13 +42,23 @@
     }, delay);
   };
 
-  const settings = Object.assign({ on: false, level: 1, otherLangs: false }, loadJSON(KEYS.settings, {}));
+  const settings = Object.assign({ on: false, level: 1, otherLangs: false, variety: 2 }, loadJSON(KEYS.settings, {}));
   const saveSettings = () => localStorage.setItem(KEYS.settings, JSON.stringify(settings));
   const featCache = loadJSON(KEYS.feat, {});
   const taste = loadJSON(KEYS.taste, {});
   const songMem = loadJSON(KEYS.songs, {});
   const slots = loadJSON(KEYS.slots, {});
   let log = loadJSON(KEYS.log, []);
+  const plays = loadJSON(KEYS.plays, {});
+  function notePlay(uri) {
+    const t = session?.byUri.get(uri) || { uri, name: Spicetify.Player.data?.item?.name, artists: Spicetify.Player.data?.item?.artists };
+    const id = songKey(t);
+    if (!id) return;
+    plays[id] = Date.now();
+    const ids = Object.keys(plays);
+    if (ids.length > 4000) ids.sort((a, b) => plays[a] - plays[b]).slice(0, 800).forEach((x) => delete plays[x]);
+    saveJSON(KEYS.plays, plays, 0); // save straight away, so a restart right after can't lose it
+  }
   let model = loadJSON(KEYS.model, null);
 
   const LIKED_URI = "spotify:collection:tracks";
@@ -69,6 +80,13 @@
     return null;
   }
 
+  // One song can exist under several Spotify IDs (single, album, deluxe, regional copies).
+  // This key treats them as the same song: title without "(feat. …)", "- Remastered" etc., plus the main artist.
+  function songKey(t) {
+    if (!t?.name) return t?.uri || "";
+    const title = t.name.toLowerCase().replace(/\s*[([].*?[)\]]/g, "").replace(/\s+-\s+.*$/, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    return title + "|" + (t.artists?.[0]?.name || "").toLowerCase();
+  }
   function normaliseTrack(t) {
     if (!t?.uri || !t.uri.startsWith("spotify:track:") || t.isPlayable === false) return null;
     return { uri: t.uri, name: t.name, artists: (t.artists || []).map((a) => ({ name: a.name, uri: a.uri })) };
@@ -87,7 +105,7 @@
       items = (await Spicetify.Platform.PlaylistAPI.getContents(uri, { limit: 9999 }))?.items || [];
     }
     const seen = new Set();
-    return items.map(normaliseTrack).filter((t) => t && !seen.has(t.uri) && seen.add(t.uri));
+    return items.map(normaliseTrack).filter((t) => t && !seen.has(t.uri) && !seen.has(songKey(t)) && seen.add(t.uri) && seen.add(songKey(t)));
   }
 
   async function isLiked(uri) {
@@ -505,6 +523,8 @@
   // ---------- Levels: how far Mood Radar reaches ----------
   // 1 = only this playlist · 2 = + other songs by the playlist's artists · 3 = + Spotify's song radio and related artists
   const LEVELS = { 1: "This playlist", 2: "+ its artists", 3: "+ all of Spotify" };
+  // Variety setting: how strongly it avoids repeats and spreads artists out (1 Familiar, 2 Balanced, 3 Explore)
+  const VARIETY = { 1: 0.2, 2: 1, 3: 1.7 };
   const ORIGIN_BONUS = { playlist: 0.04, artist: 0, discover: -0.02 }; // a slight lean towards songs you chose yourself
 
   const artistCache = new Map();
@@ -535,7 +555,8 @@
   function addCandidates(s, tracks, origin) {
     let n = 0;
     for (const t of tracks) {
-      if (!t?.uri || s.byUri.has(t.uri)) continue;
+      if (!t?.uri || s.byUri.has(t.uri) || s.keys.has(songKey(t))) continue; // same song under another ID
+      s.keys.add(songKey(t));
       s.byUri.set(t.uri, { ...t, origin });
       n++;
     }
@@ -799,7 +820,15 @@
   function scoreAll() {
     const now = nowPlayingUri();
     const prof = profile();
-    const pool = [...session.byUri.keys()].filter((u) => u !== now && !session.played.has(u));
+    const nowKey = songKey(session.byUri.get(now) || { uri: now });
+    const playedKeys = new Set([...session.played].map((u) => songKey(session.byUri.get(u) || { uri: u })));
+    let pool = [...session.byUri.keys()].filter((u) => {
+      const k = songKey(session.byUri.get(u));
+      return u !== now && k !== nowKey && !session.played.has(u) && !playedKeys.has(k);
+    });
+    // Songs heard in the last 4 hours (even before a restart) stay out, unless that would leave too few to choose from
+    const fresh = pool.filter((u) => !(Date.now() - (plays[songKey(session.byUri.get(u))] || 0) < 4 * 3600000));
+    if (fresh.length >= 15) pool = fresh;
     const zv = new Map(pool.filter(vecOf).map((u) => [u, z(vecOf(u))]));
     const seeds = seedList();
     const seedsZ = seeds.filter((s) => s.v).map((s) => ({ ...s, zv: z(s.v) }));
@@ -826,6 +855,8 @@
     };
 
     const usual = settings.otherLangs ? usualLangs().usual : null;
+    const recentArtistCount = new Map();
+    for (const a of session.recentPlayedArtists.slice(-10)) recentArtistCount.set(a, (recentArtistCount.get(a) || 0) + 1);
     const lastFinPl = lib && session.lastFinUri ? others(lib.trackPl.get(session.lastFinUri)) : [];
     const early = Math.max(0, 1 - session.heard / 4);
     return {
@@ -863,7 +894,18 @@
         const lang = langOf(t);
         // Explore other languages: lift songs outside your usual languages, still ranked by mood
         const langBonus = settings.otherLangs && lang ? (usual.has(lang) ? -0.25 : 0.7) : 0;
-        const bonus = 5 * (ORIGIN_BONUS[origin] || 0) + langBonus;
+        // Variety (fixed rules, never learned, so learning can't undo them):
+        //   just played → pushed down hard, fading over about a day (remembered across restarts)
+        //   an artist you've heard a lot in the last 10 songs → pushed down per play
+        //   not heard for a week or more (or never through Mood Radar) → a gentle lift
+        const vk = VARIETY[settings.variety] || VARIETY[2];
+        const lastPlay = plays[songKey(t)];
+        const hrs = lastPlay ? (Date.now() - lastPlay) / 3600000 : Infinity;
+        const recency = lastPlay ? Math.exp(-hrs / 8) : 0;
+        const novelty = lastPlay ? Math.min(1, hrs / (24 * 7)) : 1;
+        const artistLoad = artist ? recentArtistCount.get(artist) || 0 : 0;
+        const variety = vk * (-2.5 * recency - 0.45 * artistLoad + 0.35 * novelty);
+        const bonus = 5 * (ORIGIN_BONUS[origin] || 0) + langBonus + variety;
         const s = logit + Math.random() * 0.15 + bonus;
         return { u, p, A, b, raw, s, bonus, zv: v, rv: vecOf(u), artist, origin, lang };
       }),
@@ -1130,11 +1172,13 @@
         playlistUri, seedUri,
         curIdx: lib ? lib.pls.findIndex((p) => p.uri === playlistUri) : -1,
         byUri: new Map(tracks.map((t) => [t.uri, t])),
+        keys: new Set(tracks.map(songKey)),
         playlistTracks: tracks, radioSeeds: new Set(), expanding: false, expandToken: null,
         played: new Set([seedUri]), judged: new Set(), userQueued: new Set(),
         centroid: null, mood: null, heard: 0, liked: [], skipped: [], artistSkips: new Map(),
         featCount: 0, statsAt: -1, skipStreak: 0, shifted: false, probe: 0, probes: [], nextPick: null,
         current: { uri: seedUri, src: "seed", score: null },
+        recentPlayedArtists: [],
         history: [], path: [], skipRate: 0.3, lastFinArtist: null, lastSkipArtist: null, lastFinUri: null,
         nameHint: null,
       };
@@ -1142,6 +1186,9 @@
         (playlistUri !== LIKED_URI ? (await Spicetify.Platform.PlaylistAPI.getMetadata?.(playlistUri).catch(() => null))?.name : null);
       session.nameHint = nameHintOf(plName);
       session.plName = plName || null;
+      notePlay(seedUri);
+      const seedA = session.byUri.get(seedUri)?.artists[0]?.name?.toLowerCase();
+      if (seedA) session.recentPlayedArtists.push(seedA);
       session.centroid = rawCentre();
       session.mood = moodName(session.centroid);
       wantFeatures([seedUri], "first");
@@ -1241,6 +1288,13 @@
       src: session.nextPick?.u === now ? session.nextPick.src : session.userQueued.has(now) ? "user" : "radar",
       score: session.scores?.get(now) || null,
     };
+    if (!session.byUri.has(now)) {
+      // Spotify sometimes plays a regional copy of a playlist song under another ID: treat it as the same song
+      const item = Spicetify.Player.data?.item;
+      const k = songKey({ uri: now, name: item?.name, artists: item?.artists });
+      const same = k && [...session.byUri.values()].find((t) => songKey(t) === k);
+      if (same) session.byUri.set(now, { ...same, uri: now });
+    }
     if (!session.byUri.has(now) && !session.userQueued.has(now)) {
       session = null; // switched playlists: follow it, seeded by the new song
       startSession(true);
@@ -1252,6 +1306,12 @@
       learn(now, 0.8, { src: "replay", score: null, why: "replayed" });
     }
     session.played.add(now);
+    notePlay(now);
+    const nowA = session.byUri.get(now)?.artists[0]?.name?.toLowerCase();
+    if (nowA) {
+      session.recentPlayedArtists.push(nowA);
+      if (session.recentPlayedArtists.length > 20) session.recentPlayedArtists.shift();
+    }
     if ([...session.byUri.keys()].every((u) => session.played.has(u))) {
       session.played = new Set([now]); // went through everything: start over
       session.judged = new Set();
@@ -1682,6 +1742,11 @@
           ${[["Playlist", 1], ["+ Artists", 2], ["All Spotify", 3]].map(([label, l]) => `<button role="radio" aria-checked="${settings.level === l}" data-level="${l}" class="${settings.level === l ? "on" : ""}">${label}</button>`).join("")}
         </div>
         <p class="mrd-hint">${LEVEL_HINTS[settings.level]}${session?.expanding ? " Finding songs now…" : ""}</p>
+        <h4 style="margin:16px 0 10px">Variety</h4>
+        <div class="mrd-seg mrd-var" role="radiogroup" aria-label="Variety">
+          ${[["Familiar", 1], ["Balanced", 2], ["Explore", 3]].map(([label, v]) => `<button role="radio" aria-checked="${settings.variety === v}" data-variety="${v}" class="${settings.variety === v ? "on" : ""}">${label}</button>`).join("")}
+        </div>
+        <p class="mrd-hint">${{ 1: "Sticks closer to your favourites, but still avoids repeating songs.", 2: "Spreads artists out and keeps recent songs from coming back too soon.", 3: "Pushes hard for artists and songs you haven't heard lately." }[settings.variety]}</p>
         <label class="mrd-switch"><span>Explore other languages</span><input type="checkbox" class="xl" ${settings.otherLangs ? "checked" : ""}><span class="track"></span></label>
         ${u ? `<div class="mrd-langs">${u.shares.slice(0, 3).map(([l, sh]) => `<span class="mrd-chip">${esc(LANG_NAMES[l] || l)} ${pct(sh)}</span>`).join("")}</div>
           <p class="mrd-hint">These are your usual languages. Songs in anything else move up, still matched to your mood.${settings.level === 1 ? " One playlist rarely has many, so try + Artists or All Spotify." : ""}</p>` : ""}
@@ -1761,7 +1826,13 @@
       lastMeTransform = to;
     }
     firstRender = false;
-    panel.querySelectorAll(".mrd-seg button").forEach((b) => (b.onclick = () => setLevel(+b.dataset.level)));
+    panel.querySelectorAll(".mrd-seg button[data-level]").forEach((b) => (b.onclick = () => setLevel(+b.dataset.level)));
+    panel.querySelectorAll(".mrd-seg button[data-variety]").forEach((b) => (b.onclick = () => {
+      settings.variety = +b.dataset.variety;
+      saveSettings();
+      if (session) scheduleRequeue(0);
+      renderPanel();
+    }));
     panel.querySelector(".xl").onchange = (e) => {
       settings.otherLangs = e.target.checked;
       saveSettings();
@@ -1798,7 +1869,8 @@
       for (const o of [taste, songMem, slots]) for (const k of Object.keys(o)) delete o[k];
       log = [];
       model = freshModel();
-      [KEYS.taste, KEYS.songs, KEYS.slots, KEYS.log, KEYS.model].forEach((k) => localStorage.removeItem(k));
+      for (const k of Object.keys(plays)) delete plays[k];
+      [KEYS.taste, KEYS.songs, KEYS.slots, KEYS.log, KEYS.model, KEYS.plays].forEach((k) => localStorage.removeItem(k));
       Spicetify.showNotification("Mood Radar forgot what it learned. Song analysis is kept.");
       renderPanel();
     };
