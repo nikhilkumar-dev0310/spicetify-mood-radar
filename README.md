@@ -11,7 +11,7 @@ A Spicetify extension that reads your mood while you listen and keeps reordering
 2. Click the **Mood Radar** pill in the bottom-right corner (or press **Cmd+Shift+Y** / **Ctrl+Shift+Y**, or use the profile menu).
 3. Listen normally. Finish what you like, skip what doesn't fit, ♥ what you love. The queue updates after every song.
 
-Click the pill to open the panel. The mood wheel at the top shows the 16 moods around its edge and where your listening sits inside it, with energy going up and positivity going right. Each song you finish leaves a filled dot and each skip a hollow one, and the colour follows the mood. Below it you choose where songs come from, switch on other languages, and see what's up next and why. *How well it's working* has the accuracy numbers, the weights and the self-test. Click ✕ on the pill to turn Mood Radar off. It stays on between restarts and follows you if you switch playlists.
+Click the pill to open the panel. The mood wheel at the top shows the 16 moods around its edge and where your listening sits inside it, with energy going up and positivity going right. Each song you finish leaves a filled dot and each skip a hollow one, and the colour follows the mood. Below it you choose where songs come from, switch on other languages, and see what's up next and why. *How well it's working* has the accuracy numbers, the weights and the self-test. Click ✕ on the pill to turn Mood Radar off. It stays on between restarts and follows you if you switch playlists. The panel shows which playlist it's working on. When a playlist runs out and Spotify autoplay starts playing its own picks, Mood Radar pauses instead of adopting them, and picks up again when you play your playlist.
 
 ## Moods
 

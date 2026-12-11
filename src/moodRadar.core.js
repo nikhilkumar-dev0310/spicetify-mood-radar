@@ -72,6 +72,13 @@
 
   // ---------- Reading playlists ----------
 
+  // Spotify autoplay: when a playlist ends, Spotify keeps playing its own picks. Mood Radar shouldn't adopt those.
+  function isAutoplay() {
+    const d = Spicetify.Player.data || {};
+    const md = d.item?.metadata || {};
+    const ctx = d.context?.uri || d.context_uri || "";
+    return md["autoplay.is_autoplay"] === "true" || md.is_autoplay === "true" || d.item?.provider === "autoplay" || /:station:|autoplay/.test(ctx);
+  }
   function contextPlaylist() {
     const ctx = Spicetify.Player.data?.context?.uri || Spicetify.Player.data?.context_uri || "";
     if (ctx.startsWith("spotify:playlist:") || ctx === LIKED_URI) return ctx;
@@ -1248,7 +1255,7 @@
     if (now) isLiked(now).then((l) => cur.uri === now && (cur.likedAtStart = l));
     if (!settings.on || !now) return;
     if (!session) {
-      startSession(true);
+      if (!isAutoplay()) startSession(true);
       return;
     }
 
@@ -1295,8 +1302,15 @@
       const same = k && [...session.byUri.values()].find((t) => songKey(t) === k);
       if (same) session.byUri.set(now, { ...same, uri: now });
     }
+    if (!session.byUri.has(now) && !session.userQueued.has(now) && isAutoplay()) {
+      // Spotify autoplay took over: don't follow it. Mood Radar picks up again when you play your playlist.
+      session.autoplay = true;
+      renderPill();
+      return;
+    }
+    session.autoplay = false;
     if (!session.byUri.has(now) && !session.userQueued.has(now)) {
-      session = null; // switched playlists: follow it, seeded by the new song
+      session = null; // you switched playlists: follow it, seeded by the new song
       startSession(true);
       return;
     }
@@ -1337,6 +1351,11 @@
     await check("Now playing", async () => {
       if (!now) throw new Error("nothing playing");
       return `${Spicetify.Player.data?.item?.name || now} · context ${contextPlaylist() || "not a playlist"}`;
+    });
+    await check("Playing from", async () => {
+      const md = Spicetify.Player.data?.item?.metadata || {};
+      const auto = Object.keys(md).filter((k) => /autoplay/i.test(k)).map((k) => `${k}=${md[k]}`).join(", ");
+      return `${session?.plName || contextPlaylist() || "not a playlist"} · autoplay: ${isAutoplay() ? "yes" : "no"}${auto ? ` (${auto})` : ""} · context ${Spicetify.Player.data?.context?.uri || "?"}`;
     });
     await check("Audio features", async () => {
       const v = await fetchFeature(id);
@@ -1416,6 +1435,7 @@
   .mrd-scope .me { transition:transform .7s cubic-bezier(.2,.8,.2,1); }
   .mrd-mood { margin:12px 0 0; font-size:30px; font-weight:800; letter-spacing:-.02em; line-height:1.05; color:#fff; }
   .mrd-mood small { display:block; margin-top:6px; font-size:13px; font-weight:500; letter-spacing:0; color:#b3b3b3; line-height:1.4; }
+  .mrd-from { margin:10px 0 0; font-size:12px; font-weight:600; color:#d6d6d6; background:rgba(255,255,255,.06); border-radius:8px; padding:7px 10px; }
   .mrd-sec { padding:14px 18px; border-top:1px solid rgba(255,255,255,.06); }
   .mrd-sec h4 { margin:0 0 10px; font-size:14px; font-weight:700; color:#fff; }
   .mrd-seg { display:grid; grid-template-columns:repeat(3,1fr); gap:2px; background:#242424; padding:3px; border-radius:10px; }
@@ -1589,6 +1609,7 @@
 
   function moodLine() {
     if (!session) return starting ? "Reading playlist…" : "Waiting for a playlist";
+    if (session.autoplay) return "Paused: Spotify autoplay";
     if (session.shifted) return "Finding your mood…";
     return session.mood || (featBroken ? "Learning from skips" : "Reading your mood…");
   }
@@ -1734,6 +1755,7 @@
       <div class="mrd-hero">
         ${scopeSVG()}
         <p class="mrd-mood">${esc(session?.shifted ? "Finding it…" : session?.mood || "Mood Radar")}<small>${sub}</small></p>
+        ${session ? `<p class="mrd-from">${session.autoplay ? "Spotify autoplay is playing its own picks, so Mood Radar is paused. Play your playlist to pick up again." : `Playing from “${esc(session.plName || (session.playlistUri === LIKED_URI ? "Liked Songs" : "this playlist"))}”${settings.level === 2 ? " plus its artists" : settings.level === 3 ? " plus new finds from all of Spotify" : ""}`}</p>` : ""}
       </div>
 
       <div class="mrd-sec">
