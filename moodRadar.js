@@ -1378,10 +1378,40 @@
   .mrd-next .tags span { font-size:11px; font-weight:700; color:var(--mrd-accent); }
   .mrd-match { grid-row:1 / span 2; grid-column:2; text-align:right; font-size:15px; font-weight:800; color:var(--mrd-accent); font-variant-numeric:tabular-nums; }
   .mrd-empty { color:#a7a7a7; font-size:12.5px; margin:0; }
-  .mrd-panel details > summary { list-style:none; cursor:pointer; display:flex; justify-content:space-between; align-items:center; font-size:14px; font-weight:700; }
+  .mrd-panel details > summary { list-style:none; cursor:pointer; display:flex; justify-content:space-between; align-items:center; font-size:14px; font-weight:700; padding:2px 0; border-radius:6px; }
   .mrd-panel details > summary::-webkit-details-marker { display:none; }
-  .mrd-panel details > summary::after { content:"+"; font-size:18px; font-weight:400; color:#a7a7a7; }
-  .mrd-panel details[open] > summary::after { content:"−"; }
+  .mrd-panel details > summary:hover .ic::before, .mrd-panel details > summary:hover .ic::after { background:#fff; }
+  .mrd-panel .ic { position:relative; width:12px; height:12px; flex:none; transition:transform .35s cubic-bezier(.2,.8,.2,1); }
+  .mrd-panel .ic::before, .mrd-panel .ic::after { content:""; position:absolute; left:0; top:5px; width:12px; height:2px; border-radius:1px; background:#a7a7a7; transition:transform .35s cubic-bezier(.2,.8,.2,1), background .2s; }
+  .mrd-panel .ic::after { transform:rotate(90deg); }
+  .mrd-panel details[data-state="open"] .ic { transform:rotate(180deg); }
+  .mrd-panel details[data-state="open"] .ic::after { transform:rotate(0deg); }
+  .mrd-acc { overflow:hidden; }
+
+  /* Panel rises out of the pill */
+  .mrd-panel { transform-origin:85% 100%; }
+  .mrd-panel.mrd-enter { animation:mrd-panel-in .32s cubic-bezier(.2,.8,.2,1) both; }
+  .mrd-panel.mrd-leave { animation:mrd-panel-out .16s ease-in both; pointer-events:none; }
+  @keyframes mrd-panel-in { from { opacity:0; transform:translateY(12px) scale(.96); } to { opacity:1; transform:none; } }
+  @keyframes mrd-panel-out { to { opacity:0; transform:translateY(8px) scale(.98); } }
+  .mrd-panel.mrd-enter .mrd-hero .mrd-scope { animation:mrd-scope-in .6s .05s cubic-bezier(.2,.8,.2,1) both; }
+  @keyframes mrd-scope-in { from { opacity:0; transform:scale(.9) rotate(-12deg); } }
+  .mrd-panel.mrd-enter .mrd-mood { animation:mrd-rise .45s .12s cubic-bezier(.2,.8,.2,1) both; }
+
+  /* Things that appear one after another (--i set from JS) */
+  @keyframes mrd-rise { from { opacity:0; transform:translateY(8px); } }
+  .mrd-reveal > * { animation:mrd-rise .42s cubic-bezier(.2,.8,.2,1) both; animation-delay:calc(var(--i, 0) * 32ms + 60ms); }
+  .mrd-reveal .bar i { animation:mrd-grow .8s cubic-bezier(.2,.8,.2,1) both; animation-delay:.18s; transform-origin:left center; }
+  .mrd-reveal .bar.shuffle i { animation-delay:.3s; }
+  @keyframes mrd-grow { from { transform:scaleX(0); } }
+  .mrd-next.mrd-fresh li { animation:mrd-rise .38s cubic-bezier(.2,.8,.2,1) both; animation-delay:calc(var(--i, 0) * 55ms); }
+  .mrd-seg button.on.just { animation:mrd-pop .32s cubic-bezier(.2,.8,.2,1.4); }
+  @keyframes mrd-pop { from { transform:scale(.9); } }
+  .mrd-mood.just { animation:mrd-rise .45s cubic-bezier(.2,.8,.2,1) both; }
+
+  /* Live radar: a soft ping around your mood */
+  .mrd-scope .pulse { transform-box:fill-box; transform-origin:center; animation:mrd-ping 2.6s ease-out infinite; }
+  @keyframes mrd-ping { 0% { transform:scale(.6); opacity:.9; } 100% { transform:scale(2.2); opacity:0; } }
   .mrd-vs { display:grid; grid-template-columns:auto 1fr auto; gap:8px 10px; align-items:center; margin-top:12px; font-size:12.5px; }
   .mrd-vs .bar { height:8px; border-radius:4px; background:#2a2a2a; overflow:hidden; }
   .mrd-vs .bar i { display:block; height:100%; background:var(--mrd-accent); border-radius:4px; }
@@ -1399,7 +1429,10 @@
   .mrd-btns button.primary { background:#fff; color:#000; }
   .mrd-btns button.armed { background:#e22134; }
   .mrd-test { white-space:pre-wrap; background:#121212; border-radius:10px; padding:10px; font:11px/1.5 ui-monospace, Menlo, monospace; margin:12px 0 0; color:#d6d6d6; }
-  @media (prefers-reduced-motion: reduce) { .mrd-scope .me, .mrd-switch .track, .mrd-switch .track::after { transition:none; } .mrd-scope .pulse { display:none; } }`;
+  @media (prefers-reduced-motion: reduce) {
+    .mrd-panel, .mrd-panel *, .mrd-pill, .mrd-pill * { animation:none !important; transition:none !important; }
+    .mrd-scope .pulse { display:none; }
+  }`;
   const st = document.createElement("style");
   st.textContent = CSS;
   document.head.appendChild(st);
@@ -1518,18 +1551,80 @@
   let panel = null;
   let lastTest = null;
   let statsOpen = false;
+  const reduceMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  let firstRender = false, lastUpKey = "", lastLevelShown = null, lastMoodShown = null, lastMeTransform = null;
+  let accBusy = false, renderPending = false;
   function hidePanel() {
-    panel?.remove();
+    if (!panel) return;
+    const old = panel;
     panel = null;
+    if (reduceMotion()) return old.remove();
+    old.classList.remove("mrd-enter");
+    old.classList.add("mrd-leave");
+    setTimeout(() => old.remove(), 170);
   }
   function togglePanel() {
     if (panel) return hidePanel();
     panel = document.createElement("div");
-    panel.className = "mrd-panel";
+    panel.className = "mrd-panel mrd-enter";
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Mood Radar");
     document.body.appendChild(panel);
+    firstRender = true;
+    lastMeTransform = null;
     renderPanel();
+    setTimeout(() => panel?.classList.remove("mrd-enter"), 700);
+  }
+
+  // Count a number up from 0 (used when the stats open)
+  function countUp(el) {
+    const target = parseFloat(el.dataset.count);
+    if (!isFinite(target)) return;
+    const dec = +(el.dataset.dec || 0), pre = el.dataset.pre || "", suf = el.dataset.suf || "";
+    const t0 = performance.now(), dur = 750;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      el.textContent = pre + (target * e).toFixed(dec) + suf;
+      if (k < 1 && el.isConnected) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  function revealStats(inner) {
+    if (reduceMotion()) return;
+    [...inner.children].forEach((el, i) => el.style.setProperty("--i", i));
+    inner.classList.remove("mrd-reveal");
+    void inner.offsetWidth;
+    inner.classList.add("mrd-reveal");
+    inner.querySelectorAll("[data-count]").forEach(countUp);
+  }
+  // Smoothly open or close "How well it's working"
+  function toggleStats(details) {
+    const acc = details.querySelector(".mrd-acc"), inner = acc.firstElementChild;
+    const opening = details.dataset.state !== "open";
+    details.dataset.state = opening ? "open" : "closed";
+    statsOpen = opening;
+    if (reduceMotion()) {
+      details.open = opening;
+      return;
+    }
+    accBusy = true;
+    if (opening) {
+      details.open = true;
+      const h = acc.scrollHeight;
+      revealStats(inner);
+      acc.animate([{ height: "0px", opacity: 0.4 }, { height: h + "px", opacity: 1 }], { duration: 420, easing: "cubic-bezier(.2,.8,.2,1)" }).onfinish = done;
+      setTimeout(() => panel?.scrollBy?.({ top: Math.min(h, 260), behavior: "smooth" }), 120);
+    } else {
+      const h = acc.scrollHeight;
+      acc.animate([{ height: h + "px", opacity: 1 }, { height: "0px", opacity: 0 }], { duration: 260, easing: "cubic-bezier(.4,0,.2,1)" }).onfinish = () => {
+        details.open = false;
+        done();
+      };
+    }
+    function done() {
+      accBusy = false;
+      if (renderPending) (renderPending = false), renderPanel();
+    }
   }
   const pct = (x) => (x == null ? "–" : Math.round(x * 100) + "%");
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1548,6 +1643,7 @@
 
   function renderPanel() {
     if (!panel) return;
+    if (accBusy) return void (renderPending = true);
     const accent = accentOf(session?.mood);
     panel.style.setProperty("--mrd-accent", accent);
     const scrollTop = panel.scrollTop;
@@ -1605,29 +1701,63 @@
       </div>
 
       <div class="mrd-sec">
-        <details ${statsOpen ? "open" : ""}>
-          <summary>How well it's working</summary>
+        <details ${statsOpen ? "open" : ""} data-state="${statsOpen ? "open" : "closed"}">
+          <summary aria-label="How well it's working">How well it's working<span class="ic" aria-hidden="true"></span></summary>
+          <div class="mrd-acc"><div class="mrd-acc-in">
           <div class="mrd-vs">
-            <span>Mood Radar picks skipped</span><div class="bar"><i style="width:${pct(m.radar.skip ?? 0)}"></i></div><b>${pct(m.radar.skip)}</b>
-            <span>Random picks skipped</span><div class="bar shuffle"><i style="width:${pct(m.random.skip ?? 0)}"></i></div><b>${pct(m.random.skip)}</b>
+            <span>Mood Radar picks skipped</span><div class="bar"><i style="width:${pct(m.radar.skip ?? 0)}"></i></div><b ${m.radar.skip != null ? `data-count="${Math.round(m.radar.skip * 100)}" data-suf="%"` : ""}>${pct(m.radar.skip)}</b>
+            <span>Random picks skipped</span><div class="bar shuffle"><i style="width:${pct(m.random.skip ?? 0)}"></i></div><b ${m.random.skip != null ? `data-count="${Math.round(m.random.skip * 100)}" data-suf="%"` : ""}>${pct(m.random.skip)}</b>
           </div>
           <p class="mrd-small">${fair
             ? m.radar.skip < m.random.skip
               ? `You skip its picks ${Math.round((m.random.skip - m.radar.skip) * 100)} points less often than random ones.`
               : "Not beating random picks yet. It needs more listening, or this playlist all sounds alike."
             : `About 1 in 20 picks is random, as a fair comparison. ${m.random.n} of the 15 random picks needed so far.`}</p>
-          <div class="mrd-kv" style="margin-top:10px"><span title="How often a song you finished was predicted higher than one you skipped, using only predictions made before each song played. 50% is a coin flip.">Prediction accuracy</span><b>${m.auc == null ? "Needs more listening" : pct(m.auc)}</b></div>
-          <div class="mrd-kv"><span>Songs it has learned from</span><b>${log.filter(decisive).length}</b></div>
+          <div class="mrd-kv" style="margin-top:10px"><span title="How often a song you finished was predicted higher than one you skipped, using only predictions made before each song played. 50% is a coin flip.">Prediction accuracy</span><b ${m.auc != null ? `data-count="${Math.round(m.auc * 100)}" data-suf="%"` : ""}>${m.auc == null ? "Needs more listening" : pct(m.auc)}</b></div>
+          <div class="mrd-kv"><span>Songs it has learned from</span><b data-count="${log.filter(decisive).length}">${log.filter(decisive).length}</b></div>
           ${lib ? `<div class="mrd-kv"><span>Your library</span><b>${lib.pls.length} playlists, ${lib.trackPl.size} songs</b></div>` : ""}
           <h4 style="margin:14px 0 6px">What it has learned about you</h4>
-          ${BFEATS.map((k, i) => ({ k, m: model.m[i], sd: 1 / Math.sqrt(model.q[i]) })).sort((x, y) => Math.abs(y.m) - Math.abs(x.m)).map((x) => `<div class="mrd-kv"><span>${FEAT_NAMES[x.k]}</span><b class="mrd-w ${x.m >= 0.05 ? "pos" : x.m <= -0.05 ? "neg" : "zero"}" title="${x.m >= 0.05 ? "Makes a song more likely to come up" : x.m <= -0.05 ? "Makes a song less likely to come up" : "No effect yet"} (± ${x.sd.toFixed(2)} uncertainty)">${x.m >= 0 ? "+" : "−"}${Math.abs(x.m).toFixed(2)}</b></div>`).join("")}
+          ${BFEATS.map((k, i) => ({ k, m: model.m[i], sd: 1 / Math.sqrt(model.q[i]) })).sort((x, y) => Math.abs(y.m) - Math.abs(x.m)).map((x) => `<div class="mrd-kv"><span>${FEAT_NAMES[x.k]}</span><b class="mrd-w ${x.m >= 0.05 ? "pos" : x.m <= -0.05 ? "neg" : "zero"}" title="${x.m >= 0.05 ? "Makes a song more likely to come up" : x.m <= -0.05 ? "Makes a song less likely to come up" : "No effect yet"} (± ${x.sd.toFixed(2)} uncertainty)" data-count="${Math.abs(x.m).toFixed(2)}" data-dec="2" data-pre="${x.m >= 0 ? "+" : "−"}">${x.m >= 0 ? "+" : "−"}${Math.abs(x.m).toFixed(2)}</b></div>`).join("")}
           <p class="mrd-small">Plus means it makes a song more likely to come up, minus less likely; grey hasn't mattered yet. Updated after every song you finish or skip (${model.n} so far), starting from sensible defaults. How the songs sound is matched separately and never learned from.</p>
           <div class="mrd-btns"><button class="test primary">Run self-test</button><button class="copy">Copy log</button><button class="reset">Reset learning</button></div>
           ${lastTest ? `<pre class="mrd-test">${esc(lastTest)}</pre><div class="mrd-btns"><button class="copytest">Copy results</button></div>` : ""}
+          </div></div>
         </details>
       </div>`;
     panel.scrollTop = scrollTop;
-    panel.querySelector("details").ontoggle = (e) => (statsOpen = e.target.open);
+    const det = panel.querySelector("details");
+    det.querySelector("summary").onclick = (e) => {
+      e.preventDefault();
+      toggleStats(det);
+    };
+
+    // Motion that answers a change: new up-next list, new level, new mood, the dot gliding to its new place
+    const anim = !reduceMotion();
+    const ol = panel.querySelector(".mrd-next");
+    const upKey = up.map((x) => x.name).join("|");
+    if (anim && ol && (firstRender || upKey !== lastUpKey)) {
+      [...ol.children].forEach((li, i) => li.style.setProperty("--i", i));
+      ol.classList.add("mrd-fresh");
+    }
+    lastUpKey = upKey;
+    if (anim && lastLevelShown !== null && lastLevelShown !== settings.level) panel.querySelector(".mrd-seg button.on")?.classList.add("just");
+    lastLevelShown = settings.level;
+    const moodNow = session?.shifted ? "shifted" : session?.mood || null;
+    if (anim && !firstRender && lastMoodShown !== moodNow) panel.querySelector(".mrd-mood")?.classList.add("just");
+    lastMoodShown = moodNow;
+    const me = panel.querySelector(".mrd-scope .me");
+    if (me) {
+      const to = me.style.transform;
+      if (anim && lastMeTransform && lastMeTransform !== to) {
+        me.style.transition = "none";
+        me.style.transform = lastMeTransform;
+        void me.getBoundingClientRect();
+        me.style.transition = "";
+        me.style.transform = to;
+      }
+      lastMeTransform = to;
+    }
+    firstRender = false;
     panel.querySelectorAll(".mrd-seg button").forEach((b) => (b.onclick = () => setLevel(+b.dataset.level)));
     panel.querySelector(".xl").onchange = (e) => {
       settings.otherLangs = e.target.checked;
