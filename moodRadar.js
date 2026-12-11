@@ -901,8 +901,9 @@
       // Thompson sampling: rank by weights drawn from what it currently believes
       const w = sampleWeights();
       let best = list[0], bestVal = -Infinity;
+      const nowArtist = session.byUri.get(now)?.artists[0]?.name?.toLowerCase();
       for (const c of list) {
-        const val = predictLogit(c.A, c.b, w) + c.bonus;
+        const val = predictLogit(c.A, c.b, w) + c.bonus - (c.artist && c.artist === nowArtist ? 0.8 : 0); // not the same artist twice in a row
         if (val > bestVal) (bestVal = val), (best = c);
       }
       first = best;
@@ -915,16 +916,21 @@
     const head = rest.slice(0, 40), tail = rest.slice(40);
     const out = first ? [first] : [];
     let prev = first || { zv: vecOf(now) && z(vecOf(now)), rv: vecOf(now), artist: session.byUri.get(now)?.artists[0]?.name?.toLowerCase() };
+    const recentArtists = [session.byUri.get(now)?.artists[0]?.name?.toLowerCase()].filter(Boolean);
     while (head.length) {
       let bi = 0, bv = -Infinity;
       head.forEach((c, i) => {
         let val = c.s;
-        if (c.zv && prev.zv) val -= Math.max(0, cosine(c.zv, prev.zv) - 0.9) * 1.5; // near-duplicate
-        if (c.artist && c.artist === prev.artist) val -= 0.08; // same artist twice
-        if (!session.shifted) val -= CFG.smooth * Math.max(0, jump(c.rv, prev.rv) - 0.25); // big jump in energy/tempo/loudness (not while the mood is changing)
+        // Scores are on the log-odds scale (about 5× the old 0..1 scale), so these penalties are scaled to match
+        if (c.zv && prev.zv) val -= Math.max(0, cosine(c.zv, prev.zv) - 0.9) * 7.5; // near-duplicate
+        if (c.artist && c.artist === prev.artist) val -= 0.8; // same artist twice in a row
+        else if (c.artist && recentArtists.includes(c.artist)) val -= 0.35; // same artist again within 3 songs
+        if (!session.shifted) val -= 5 * CFG.smooth * Math.max(0, jump(c.rv, prev.rv) - 0.25); // big jump in energy/tempo/loudness (not while the mood is changing)
         if (val > bv) (bv = val), (bi = i);
       });
       prev = head.splice(bi, 1)[0];
+      recentArtists.push(prev.artist);
+      if (recentArtists.length > 3) recentArtists.shift();
       out.push(prev);
     }
     const ranked = [...out, ...tail];
@@ -1382,7 +1388,10 @@
   .mrd-vs .bar.shuffle i { background:#6a6a6a; }
   .mrd-vs b { font-variant-numeric:tabular-nums; }
   .mrd-kv { display:flex; justify-content:space-between; gap:10px; padding:4px 0; font-size:12.5px; color:#cfcfcf; }
-  .mrd-kv b { color:#fff; font-variant-numeric:tabular-nums; }
+  .mrd-kv b { color:#fff; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .mrd-kv b.mrd-w.pos { color:var(--mrd-accent); }
+  .mrd-kv b.mrd-w.neg { color:#f3727f; }
+  .mrd-kv b.mrd-w.zero { color:#7a7a7a; font-weight:600; }
   .mrd-small { color:#8f8f8f; font-size:11.5px; margin:6px 0 0; }
   .mrd-btns { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
   .mrd-btns button { border:none; background:#2a2a2a; color:#fff; border-radius:999px; padding:8px 14px; cursor:pointer; font:inherit; font-size:12px; font-weight:700; }
@@ -1611,8 +1620,8 @@
           <div class="mrd-kv"><span>Songs it has learned from</span><b>${log.filter(decisive).length}</b></div>
           ${lib ? `<div class="mrd-kv"><span>Your library</span><b>${lib.pls.length} playlists, ${lib.trackPl.size} songs</b></div>` : ""}
           <h4 style="margin:14px 0 6px">What it has learned about you</h4>
-          ${BFEATS.map((k, i) => ({ k, m: model.m[i], sd: 1 / Math.sqrt(model.q[i]) })).sort((x, y) => Math.abs(y.m) - Math.abs(x.m)).map((x) => `<div class="mrd-kv"><span>${FEAT_NAMES[x.k]}</span><b title="± ${x.sd.toFixed(2)} uncertainty">${x.m >= 0.05 ? "helps" : x.m <= -0.05 ? "hurts" : "no effect yet"} ${x.m >= 0 ? "+" : "−"}${Math.abs(x.m).toFixed(2)}</b></div>`).join("")}
-          <p class="mrd-small">Updated after every song you finish or skip (${model.n} so far), starting from sensible defaults. How the songs sound is matched separately and never learned from.</p>
+          ${BFEATS.map((k, i) => ({ k, m: model.m[i], sd: 1 / Math.sqrt(model.q[i]) })).sort((x, y) => Math.abs(y.m) - Math.abs(x.m)).map((x) => `<div class="mrd-kv"><span>${FEAT_NAMES[x.k]}</span><b class="mrd-w ${x.m >= 0.05 ? "pos" : x.m <= -0.05 ? "neg" : "zero"}" title="${x.m >= 0.05 ? "Makes a song more likely to come up" : x.m <= -0.05 ? "Makes a song less likely to come up" : "No effect yet"} (± ${x.sd.toFixed(2)} uncertainty)">${x.m >= 0 ? "+" : "−"}${Math.abs(x.m).toFixed(2)}</b></div>`).join("")}
+          <p class="mrd-small">Plus means it makes a song more likely to come up, minus less likely; grey hasn't mattered yet. Updated after every song you finish or skip (${model.n} so far), starting from sensible defaults. How the songs sound is matched separately and never learned from.</p>
           <div class="mrd-btns"><button class="test primary">Run self-test</button><button class="copy">Copy log</button><button class="reset">Reset learning</button></div>
           ${lastTest ? `<pre class="mrd-test">${esc(lastTest)}</pre><div class="mrd-btns"><button class="copytest">Copy results</button></div>` : ""}
         </details>
