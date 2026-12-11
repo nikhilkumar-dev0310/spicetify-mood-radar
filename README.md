@@ -116,12 +116,14 @@ Use [Mood Shuffle](https://github.com/nikhilkumar-dev0310/spicetify-mood-shuffle
 **Manual:**
 
 ```bash
-cp moodRadar.js ~/.config/spicetify/Extensions/
+cp src/moodRadar.core.js ~/.config/spicetify/Extensions/moodRadar.js
 spicetify config extensions moodRadar.js
 spicetify apply
 ```
 
 ## Notes
+
+- The `moodRadar.js` the Marketplace installs is a small loader: it asks GitHub for the newest commit and loads `src/moodRadar.core.js` pinned to it, so updates arrive after a Spotify restart. The real code is in `src/`.
 
 - Only the behaviour part is learned. Spotify's terms don't allow training machine-learning models on Spotify content, so the sound part uses fixed weights and is never learned from.
 
