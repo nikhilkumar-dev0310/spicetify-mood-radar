@@ -1124,6 +1124,88 @@
     updateMood(true);
   }
 
+  // ---------- Songs you add to the queue ----------
+  // A song you queue yourself always plays before Mood Radar's picks (they wait until it ends), and it's read as a
+  // strong sign of the mood you're in: the songs after it are re-picked to match its sound.
+  const STEER_W = 2.5; // vs 1 for a song you finished
+  const queuedName = (t) => {
+    const md = t?.contextTrack?.metadata || t?.metadata || {};
+    return { name: md.title || md.name || null, artist: md.artist_name || md.album_artist_name || "" };
+  };
+  function isUserQueuedNow() {
+    const d = Spicetify.Player.data || {};
+    const md = d.item?.metadata || {};
+    return d.item?.provider === "queue" || md.is_queued === "true";
+  }
+  function scanUserQueue() {
+    if (!session) return;
+    const q = Spicetify.Platform.PlayerAPI?._queue?._queue;
+    const items = (q?.nextTracks || []).filter((t) => t.provider === "queue" && t.contextTrack?.uri);
+    const list = items.map((t) => ({ uri: t.contextTrack.uri, ...queuedName(t) }));
+    const changed = list.map((x) => x.uri).join() !== session.userQueue.map((x) => x.uri).join();
+    session.userQueue = list;
+    for (const x of list) {
+      session.userQueued.add(x.uri);
+      if (!session.steered.has(x.uri)) steerTo(x.uri, x);
+    }
+    if (changed) renderPill();
+  }
+  async function steerTo(uri, info = {}) {
+    if (!session || session.steered.has(uri)) return;
+    session.steered.add(uri);
+    session.userQueued.add(uri);
+    if (session.byUri.has(uri)) session.played.add(uri); // it's yours to play now, so Mood Radar won't queue it again
+    const s0 = session;
+    let v = vecOf(uri);
+    if (!v && !featBroken) {
+      try {
+        v = await fetchFeature(idOf(uri));
+        if (v) (featCache[idOf(uri)] = v), saveJSON(KEYS.feat, featCache, 2000);
+      } catch (_) {}
+    }
+    if (session !== s0) return;
+    const name = info.name || session.byUri.get(uri)?.name || "your pick";
+    session.steer = { uri, name, at: Date.now() };
+    if (!v) {
+      scheduleRequeue(300, 0, true); // no sound data: it still plays first, the picks after it just don't change
+      return;
+    }
+    // Strong mood change: the old picture fades, your pick leads
+    const before = session.mood;
+    session.liked.forEach((e) => (e.w *= 0.25));
+    session.liked = session.liked.filter((e) => e.w >= 0.15);
+    session.liked.push({ uri, v, w: STEER_W, user: true });
+    if (session.liked.length > 25) session.liked.shift();
+    session.skipped.forEach((e) => (e.w *= 0.4));
+    session.seedDropped = true;
+    session.shifted = false;
+    session.probe = 0;
+    session.skipStreak = 0;
+    session.centroid = rawCentre() || session.centroid;
+    if (session.centroid) {
+      session.path.push(session.centroid.slice(0, 2));
+      if (session.path.length > 12) session.path.shift();
+    }
+    session.history.push({ v, sig: 1, name });
+    if (session.history.length > 30) session.history.shift();
+    log.push({ t: Date.now(), id: idOf(uri), src: "user", sig: 1, slot: slotOf(), pred: null, A: null, b: null, why: "queued", o: "user", lv: settings.level });
+    saveJSON(KEYS.log, log);
+    updateMood(false);
+    Spicetify.showNotification(before && session.mood && before !== session.mood
+      ? `Mood Radar: following “${name}”, ${before} → ${session.mood}`
+      : `Mood Radar: songs after “${name}” will match it`);
+    scheduleRequeue(300, 0, true);
+  }
+  // You skipped your own pick quickly: you changed your mind, so it stops steering
+  function unsteer(uri) {
+    const n = session.liked.length;
+    session.liked = session.liked.filter((e) => !(e.user && e.uri === uri));
+    if (session.liked.length === n) return;
+    session.centroid = rawCentre() || session.centroid;
+    if (session.steer?.uri === uri) session.steer = null;
+    updateMood(true);
+  }
+
   function updateMood(announce) {
     const name = moodName(session.centroid, session.mood);
     if (announce && name && session.mood && name !== session.mood) Spicetify.showNotification(`Mood Radar: ${session.mood} → ${name}`);
@@ -1181,7 +1263,7 @@
         byUri: new Map(tracks.map((t) => [t.uri, t])),
         keys: new Set(tracks.map(songKey)),
         playlistTracks: tracks, radioSeeds: new Set(), expanding: false, expandToken: null,
-        played: new Set([seedUri]), judged: new Set(), userQueued: new Set(),
+        played: new Set([seedUri]), judged: new Set(), userQueued: new Set(), steered: new Set(), userQueue: [], steer: null,
         centroid: null, mood: null, heard: 0, liked: [], skipped: [], artistSkips: new Map(),
         featCount: 0, statsAt: -1, skipStreak: 0, shifted: false, probe: 0, probes: [], nextPick: null,
         current: { uri: seedUri, src: "seed", score: null },
@@ -1234,7 +1316,7 @@
   }
 
   // Track how far into each song you got, and whether you liked it while it played
-  let cur = { uri: null, pos: 0, dur: 0, likedAtStart: false }, last = null, lastChangeAt = 0;
+  let cur = { uri: null, pos: 0, dur: 0, likedAtStart: false }, last = null, lastChangeAt = 0, lastQueueScan = 0;
   Spicetify.Player.addEventListener("onprogress", () => {
     const uri = nowPlayingUri();
     if (uri !== cur.uri) {
@@ -1243,6 +1325,10 @@
     }
     cur.pos = Spicetify.Player.getProgress?.() || 0;
     cur.dur = Spicetify.Player.getDuration?.() || cur.dur;
+    if (session && settings.on && Date.now() - lastQueueScan > 1500) {
+      lastQueueScan = Date.now();
+      scanUserQueue();
+    }
   });
 
   Spicetify.Player.addEventListener("songchange", async () => {
@@ -1283,6 +1369,9 @@
     }
 
     if (!session) return;
+    if (prev?.uri && prev.uri !== now && session.steered.has(prev.uri) && prev.dur > 0 && prev.pos / prev.dur < 0.3 && prev.pos < 45000) unsteer(prev.uri);
+    if (session.userQueue.length) session.userQueue = session.userQueue.filter((x) => x.uri !== now);
+    if (!session.byUri.has(now) && isUserQueuedNow()) session.userQueued.add(now);
     // Self-test stat: when the next pick came from outside the playlist, did Spotify actually play it?
     const np = session.nextPick && session.byUri.get(session.nextPick.u);
     if (np?.origin && gap > 2500) {
@@ -1309,6 +1398,16 @@
       return;
     }
     session.autoplay = false;
+    if (session.userQueued.has(now)) {
+      // Your own pick is playing: Mood Radar's next pick waits, and is re-chosen to match this song
+      const item = Spicetify.Player.data?.item;
+      if (!session.steered.has(now)) steerTo(now, { name: item?.name });
+      else if (session.steer?.uri !== now && session.liked.some((e) => e.user && e.uri === now)) session.steer = { uri: now, name: item?.name || "your pick", at: Date.now() };
+      if (!session.byUri.has(now)) {
+        scheduleRequeue(400, 0, true);
+        return;
+      }
+    }
     if (!session.byUri.has(now) && !session.userQueued.has(now)) {
       session = null; // you switched playlists: follow it, seeded by the new song
       startSession(true);
@@ -1736,6 +1835,8 @@
     const usualSlot = slotPrior();
     const sub = !session
       ? "Play a song from a playlist or Liked Songs, and Mood Radar will start reading the mood."
+      : session.steer && (session.userQueue.some((x) => x.uri === session.steer.uri) || nowPlayingUri() === session.steer.uri)
+      ? `Following your pick “${esc(session.steer.name)}”.`
       : session.shifted
       ? "You skipped a few in a row, so it's trying different sounds."
       : leaningOf(c, session.mood) && like
@@ -1748,7 +1849,12 @@
       ? `Learned from ${session.heard} song${session.heard === 1 ? "" : "s"} so far.`
       : "Skip what doesn't fit. It learns from every song.";
     const u = settings.otherLangs ? usualLangs() : null;
-    const up = session?.upNext || [];
+    const nowU = nowPlayingUri();
+    const mine = (session?.userQueue || []).filter((x) => x.uri !== nowU).map((x) => ({
+      name: x.name || "A song you added", artist: x.artist || "", tag: "You added", pct: null, why: null, user: true,
+    }));
+    if (mine.length) mine[mine.length - 1].why = "Plays first. The picks after it match its sound";
+    const up = [...mine, ...(session?.upNext || [])].slice(0, Math.max(4, mine.length + 2));
     const m = metrics();
     const fair = m.random.n >= 15 && m.radar.n >= 30;
     panel.innerHTML = `

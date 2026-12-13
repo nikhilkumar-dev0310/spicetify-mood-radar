@@ -40,6 +40,17 @@ On top of that, the **Variety** setting in the panel decides how much it mixes t
 
 These are fixed rules, separate from the learning, so learning what you like can't turn into the same few artists on loop.
 
+## Songs you add to the queue
+
+Anything you add with **Add to queue** always plays before Mood Radar's picks. Its own next pick waits until your song ends.
+
+Mood Radar also takes your song as a strong sign of how you feel right now:
+
+- It reads your song's sound and moves the mood towards it straight away. Your pick counts 2.5 times as much as a song you finished, and the older picture of your mood fades.
+- The songs after yours are re-picked to match it. You'll see a notification such as "following “Tum Hi Ho”, Swagger → Melancholic".
+- In the panel, your songs appear at the top of Up next, tagged "You added".
+- If you skip your own pick in its first 30%, Mood Radar takes that as a change of heart and stops following it.
+
 ## Levels: how far it reaches
 
 Open the panel (click the pill) and pick where songs can come from:
