@@ -8,10 +8,29 @@ A Spicetify extension that reads your mood while you listen and keeps reordering
 
 1. Start any song from a playlist or Liked Songs. That song sets the starting mood.
    Pick a level (playlist only, its artists, or all of Spotify) in the panel if you want more than the playlist.
-2. Click the **Mood Radar** pill in the bottom-right corner (or press **Cmd+Shift+Y** / **Ctrl+Shift+Y**, or use the profile menu).
+2. Click the **Mood Radar** pill in the bottom-right corner, or its button next to the heart in the player bar (or press **Cmd+Shift+Y** / **Ctrl+Shift+Y**, or use the profile menu).
 3. Listen normally. Finish what you like, skip what doesn't fit, ♥ what you love. The queue updates after every song.
 
+The first time you open the panel, a short card explains how it works.
+
 Click the pill to open the panel. The mood wheel at the top shows the 16 moods around its edge and where your listening sits inside it, with energy going up and positivity going right. Each song you finish leaves a filled dot and each skip a hollow one, and the colour follows the mood. Below it you choose where songs come from, switch on other languages, and see what's up next and why. *How well it's working* has the accuracy numbers, the weights and the self-test. Click ✕ on the pill to turn Mood Radar off. It stays on between restarts and follows you if you switch playlists. The panel shows which playlist it's working on. When a playlist runs out and Spotify autoplay starts playing its own picks, Mood Radar pauses instead of adopting them, and picks up again when you play your playlist.
+
+## Correcting it
+
+The mood is a guess, so every guess is easy to correct. Each change shows up in Up next straight away, and you can undo it.
+
+- **Up next:** hover a song for **Not this mood** (fine song, wrong for right now) or **Not for me** (hidden for 30 days). Each song has a label instead of a percentage: **Strong**, **Good** or **Exploring**. Hover the label for the odds. Once it has about 20 songs of history, those are real odds from your own listening: "about 7 in 10 songs scored like this get finished". Each song gets one specific reason, taken from your strongest signal: a song you added, liked or replayed counts more than one you only finished.
+- **Steer it:** **More upbeat**, **Calmer**, **More like this song**, **Less** plus the current artist (for 7 days) and **Other languages**. Or type it: "sad", "hindi", "more upbeat", "no Badshah", "more Seedhe Maut". Nudges fade over the next five songs.
+- **Mood goal:** **Match my mood** follows you. **Take me to…** lets you pick a mood, and it gets there over 2 to 4 songs, one step at a time, starting from where you are. The route is drawn on the wheel. If the goal is a low mood such as Heartbreak, it goes back to following you after 8 songs there.
+- **What it thinks:** the current guess, how sure it is, and the three strongest reasons, from your own listening only. **More of this** and **Less of this** confirm or reject it. Everything you've hidden is listed with its date, with an Undo for each.
+- **Restore playlist order** turns Mood Radar off and puts your playlist's own order back from the current song. Turning it off from the pill offers the same thing.
+
+## Privacy and control
+
+- **Don't learn from this session:** it still follows what you do now, but nothing carries over.
+- **Right-click any song → Mood Radar: don't learn from this song:** for a song someone else played, or one you played for a one-off reason.
+- **Quiet mode:** no pop-ups except Undo and errors. Even without it, mood changes are only announced once the new mood has held for two songs, at most every 3 minutes, and one pop-up replaces the last.
+- **Show the floating pill:** switch it off to use only the player bar button.
 
 ## Moods
 
@@ -24,7 +43,7 @@ Mood Radar knows 16 moods. Each one is a typical sound, described by the feature
 | Dark and calm | Moody, Late night, Heartbreak, Melancholic |
 | Bright and calm | Chill, Romantic, Dreamy, Focus |
 
-Your current mood is whichever one your recent listening sounds closest to. When a second mood is nearly as close, the panel says *Leaning Late night*, for example. A new mood has to be clearly closer before the label changes, so it doesn't flicker between neighbours. In the panel they sit around a wheel, each with its own colour, and the pill and panel take on the colour of your current mood.
+Your current mood is whichever one your recent listening sounds closest to. A soft halo around the dot on the wheel shows how sure it is: wider means less sure. Colours follow how most people match music to colour: energetic, happy moods are lighter and more saturated, calm, sad ones darker and greyer. Once a mood holds, the panel gives your listening a name in the style of Spotify's daylist, such as *late-night melancholy friday*. When a second mood is nearly as close, the panel says *Leaning Late night*, for example. A new mood has to be clearly closer before the label changes, so it doesn't flicker between neighbours. In the panel they sit around a wheel, each with its own colour, and the pill and panel take on the colour of your current mood.
 
 ## Variety
 
@@ -123,12 +142,18 @@ Each song gets 10 audio features: energy, positivity, danceability, tempo, acous
 
 ### Measuring accuracy
 
-- **Baseline:** about 1 in 20 picks is a random song from the playlist, on purpose. The panel compares how often Radar's picks get skipped vs random ones, which is a fair "Radar vs plain shuffle" test.
+- **Your own baseline:** while Mood Radar is off, it notes how often you skip songs from playlists. Once it has 15 of those, the panel compares your skips with and without Mood Radar.
+- **Random baseline:** about 1 in 20 picks is a random song from the playlist, on purpose. The panel compares how often Radar's picks get skipped vs random ones, which is a fair "Radar vs plain shuffle" test.
+- **What it has learned** is a plain sentence first. The raw weights, self-test, log and reset are under *Advanced*.
 - **Prediction accuracy (AUC):** how often a song you finished was predicted higher than one you skipped. Every prediction is logged *before* that song's outcome is learned, so the number can't flatter itself. 50% is a coin flip.
-- **Run self-test** checks every part that depends on your Spotify version (audio features, queue control, artist pages, song radio, whether outside songs really play) and shows ✅/❌ for each, with a button to copy the results.
+- **Run self-test** checks every part that depends on your Spotify version (audio features, queue control, artist pages, song radio, whether outside songs really play, the player bar button and the right-click menu) and shows ✅/❌ for each, with a button to copy the results.
 - **Copy log** exports everything. **Reset learning** forgets it, but keeps the audio analysis.
 
 All data stays in Spotify on your computer.
+
+## Your week in moods
+
+*How well it's working → Your week in moods* shows a receipt of your week: the share of each mood, the song you finished most in each, how many skips it saved you compared with random picks, and your languages. Copy it as an image or text to share it. It's worked out on your computer from Mood Radar's own log.
 
 ## Works well with Mood Shuffle
 
