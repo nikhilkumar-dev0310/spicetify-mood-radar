@@ -45,7 +45,7 @@
     }, delay);
   };
 
-  const settings = Object.assign({ on: false, level: 1, otherLangs: false, variety: 2, quiet: false, pill: true, introSeen: false }, loadJSON(KEYS.settings, {}));
+  const settings = Object.assign({ on: false, level: 1, otherLangs: false, variety: 2, quiet: false, pill: true, introSeen: false, upOpen: true }, loadJSON(KEYS.settings, {}));
   const saveSettings = () => localStorage.setItem(KEYS.settings, JSON.stringify(settings));
   const featCache = loadJSON(KEYS.feat, {});
   const taste = loadJSON(KEYS.taste, {});
@@ -2021,7 +2021,7 @@
   .mrd-link:hover { background:var(--mrd-line); }
   .mrd-sec { padding:14px 18px; border-top:1px solid var(--mrd-line); }
   .mrd-sec h4 { margin:0 0 10px; font-size:14px; font-weight:700; color:var(--mrd-fg); }
-  .mrd-sec h4 .sub { font-weight:500; color:var(--mrd-sub); font-size:12px; margin-left:6px; }
+  .mrd-sec h4 .sub, .mrd-panel summary .sub { font-weight:500; color:var(--mrd-sub); font-size:12px; margin-left:6px; }
   .mrd-seg { display:grid; grid-template-columns:repeat(var(--n, 3),1fr); gap:2px; background:var(--mrd-raised); padding:3px; border-radius:10px; }
   .mrd-seg button { border:none; background:none; color:var(--mrd-sub); padding:8px 4px; border-radius:8px; cursor:pointer; font:inherit; font-size:12px; font-weight:700; }
   .mrd-seg button:hover { color:var(--mrd-fg); }
@@ -2462,7 +2462,12 @@
     const acc = details.querySelector(".mrd-acc"), inner = acc.firstElementChild;
     const opening = details.dataset.state !== "open";
     details.dataset.state = opening ? "open" : "closed";
-    statsOpen = opening;
+    const isQueue = details.classList.contains("upnext");
+    if (isQueue) {
+      settings.upOpen = opening;
+      saveSettings();
+      renderPending = true; // refresh the summary line ("Next: …") once the animation ends
+    } else statsOpen = opening;
     if (reduceMotion()) {
       details.open = opening;
       return;
@@ -2471,9 +2476,9 @@
     if (opening) {
       details.open = true;
       const h = acc.scrollHeight;
-      revealStats(inner);
+      if (!isQueue) revealStats(inner);
       acc.animate([{ height: "0px", opacity: 0.4 }, { height: h + "px", opacity: 1 }], { duration: 420, easing: "cubic-bezier(.2,.8,.2,1)" }).onfinish = done;
-      setTimeout(() => panel?.scrollBy?.({ top: Math.min(h, 260), behavior: "smooth" }), 120);
+      if (!isQueue) setTimeout(() => panel?.scrollBy?.({ top: Math.min(h, 260), behavior: "smooth" }), 120);
     } else {
       const h = acc.scrollHeight;
       acc.animate([{ height: h + "px", opacity: 1 }, { height: "0px", opacity: 0 }], { duration: 260, easing: "cubic-bezier(.4,0,.2,1)" }).onfinish = () => {
@@ -2640,7 +2645,9 @@
       </div>
 
       <div class="mrd-sec">
-        <h4>Up next${session?.lastMove && Date.now() - session.lastMove.at < 90000 ? `<span class="sub">${session.lastMove.n} of the next 10 reordered ${esc(session.lastMove.why)}</span>` : ""}</h4>
+        <details class="upnext" ${settings.upOpen ? "open" : ""} data-state="${settings.upOpen ? "open" : "closed"}">
+        <summary aria-label="Up next"><span>Up next${!settings.upOpen && up[0] ? `<span class="sub">${esc(up[0].name)}${up.length > 1 ? ` and ${up.length - 1} more` : ""}</span>` : session?.lastMove && Date.now() - session.lastMove.at < 90000 ? `<span class="sub">${session.lastMove.n} of the next 10 reordered ${esc(session.lastMove.why)}</span>` : ""}</span><span class="ic" aria-hidden="true"></span></summary>
+        <div class="mrd-acc"><div class="mrd-acc-in" style="padding-top:10px">
         ${up.length ? `<ol class="mrd-next">${up.map((x, i) => `
           <li data-key="${esc(x.uri || x.name)}" style="--i:${i}">
             <span class="t">${esc(x.name)}</span>
@@ -2655,6 +2662,7 @@
         ${usualSlot && session && !session.seedDropped ? `<p class="mrd-small">You're usually ${esc(moodName(usualSlot))} in the ${slotOf()}, so that's where it starts at this time.</p>` : ""}
         ${moodPoolHint ? `<p class="mrd-small">${esc(moodPoolHint)}</p>` : ""}
         ${session ? `<div class="mrd-btns" style="margin-top:10px"><button data-a="restore" title="Turns Mood Radar off and puts your playlist's own order back from this song">Restore playlist order</button></div>` : ""}
+        </div></div></details>
       </div>
 
       ${session && settings.on ? `<div class="mrd-sec">
@@ -2759,11 +2767,12 @@
         if (selStart != null && el.setSelectionRange) el.setSelectionRange(selStart, selStart);
       }
     }
-    const det = panel.querySelector("details.stats");
-    det.querySelector("summary").onclick = (e) => {
-      e.preventDefault();
-      toggleStats(det);
-    };
+    for (const det of panel.querySelectorAll("details.stats, details.upnext")) {
+      det.querySelector("summary").onclick = (e) => {
+        e.preventDefault();
+        toggleStats(det);
+      };
+    }
     panel.querySelectorAll("details.small").forEach((d) => (d.ontoggle = () => (d.open ? openSmall.add(d.dataset.k) : openSmall.delete(d.dataset.k))));
 
     // Motion that answers a change: rows glide to their new place (new ones rise in), new level, new mood, the dot gliding
